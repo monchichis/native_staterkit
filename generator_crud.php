@@ -1,14 +1,8 @@
 <?php
-session_start();
-include('connection/connection.php');
+include_once('connection/connection.php');
 
 // Security Check
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    $_SESSION['notification'] = "Unauthorized access.";
-    $_SESSION['notification_type'] = "error";
-    header("Location: index.php");
-    exit();
-}
+requireSuperAdmin('dashboard.php');
 
 // Fetch all tables for initial dropdown and for Relation Reference
 $tables = [];
@@ -19,36 +13,22 @@ if ($result) {
     }
 }
 
-// Check Notification
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = { closeButton: true, progressBar: true, timeOut: 4000 };
-                toastr.$notificationType('$notification');
-            }, 1000);
-          </script>";
+// Fetch menu groups for Sidebar & RBAC integration
+$menuGroups = [];
+$resMenus = $conn->query("SELECT id, menu FROM user_menu ORDER BY menu");
+if ($resMenus) {
+    while ($row = $resMenus->fetch_assoc()) {
+        $menuGroups[] = $row;
+    }
+    $resMenus->free();
 }
 ?>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>CRUD Generator | Native Starterkit</title>
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <link href="assets/css/plugins/select2/select2.min.css" rel="stylesheet">
-    <style>
-        .relation-config { display: none; }
-    </style>
-</head>
+<?php
+$pageTitle = 'CRUD Generator';
+$useSelect2 = true;
+$extraCss = '<style>.relation-config { display: none; }</style>';
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <?php include 'template/sidebar.php'; ?>
@@ -76,6 +56,7 @@ if (isset($_SESSION['notification'])) {
                             </div>
                             <div class="ibox-content">
                                 <form action="core/generator/generate_crud.php" method="POST" id="crudForm">
+                                    <?= csrfField($conn) ?>
                                     
                                     <div class="form-group row">
                                         <label class="col-lg-2 col-form-label">Select Table</label>
@@ -83,13 +64,31 @@ if (isset($_SESSION['notification'])) {
                                             <select name="table_name" id="table_select" class="form-control select2" required onchange="loadColumns()">
                                                 <option value="">-- Choose Table --</option>
                                                 <?php foreach ($tables as $tb): ?>
-                                                    <option value="<?= $tb ?>"><?= $tb ?></option>
+                                                    <option value="<?= e($tb) ?>"><?= e($tb) ?></option>
                                                 <?php endforeach; ?>
                                             </select>
                                         </div>
                                         <label class="col-lg-2 col-form-label">Module Title</label>
                                         <div class="col-lg-4">
                                             <input type="text" name="module_title" class="form-control" placeholder="e.g. Employee Management" required>
+                                        </div>
+                                    </div>
+
+                                    <div class="form-group row">
+                                        <label class="col-lg-2 col-form-label">Menu Group (Sidebar)</label>
+                                        <div class="col-lg-4">
+                                            <select name="menu_group_id" id="menu_group_id" class="form-control" onchange="toggleMenuIconField()">
+                                                <option value="0" selected>-- Standalone Menu (New Main Menu) --</option>
+                                                <?php foreach ($menuGroups as $mg): ?>
+                                                    <option value="<?= (int)$mg['id'] ?>">Submenu of: <?= e($mg['menu']) ?></option>
+                                                <?php endforeach; ?>
+                                                <option value="-1">-- Do Not Register in Menu --</option>
+                                            </select>
+                                            <small class="text-muted">Automatically registers module in Menu &amp; Role Permissions.</small>
+                                        </div>
+                                        <label class="col-lg-2 col-form-label" id="menu_icon_label">Menu Icon</label>
+                                        <div class="col-lg-4" id="menu_icon_wrap">
+                                            <input type="text" name="menu_icon" class="form-control" value="fa fa-table" placeholder="fa fa-table">
                                         </div>
                                     </div>
                                     
@@ -101,16 +100,17 @@ if (isset($_SESSION['notification'])) {
                                         <table class="table table-bordered table-striped" id="configTable">
                                             <thead>
                                                 <tr>
-                                                    <th width="5%"><input type="checkbox" id="checkAll" checked></th>
-                                                    <th width="15%">Column</th>
+                                                    <th width="4%"><input type="checkbox" id="checkAll" checked></th>
+                                                    <th width="14%">Column</th>
+                                                    <th width="16%">Display Label</th>
                                                     <th width="15%">Input Type</th>
-                                                    <th width="25%">Validation</th>
-                                                    <th width="40%">Relationship (Join)</th>
+                                                    <th width="21%">Validation</th>
+                                                    <th width="30%">Relationship (Join)</th>
                                                 </tr>
                                             </thead>
                                             <tbody id="columnsBody">
                                                 <tr>
-                                                    <td colspan="5" class="text-center">Select a table to load columns...</td>
+                                                    <td colspan="6" class="text-center">Select a table to load columns...</td>
                                                 </tr>
                                             </tbody>
                                         </table>
@@ -167,17 +167,21 @@ if (isset($_SESSION['notification'])) {
                                                     <td><strong><?= htmlspecialchars($row['module_title']) ?></strong></td>
                                                     <td><code><?= htmlspecialchars($row['table_name']) ?></code></td>
                                                     <td>
-                                                        <a href="<?= $row['file_name'] ?>.php" target="_blank">
-                                                            <?= $row['file_name'] ?>.php
+                                                        <a href="<?= e($row['file_name']) ?>.php" target="_blank">
+                                                            <?= e($row['file_name']) ?>.php
                                                         </a>
                                                     </td>
                                                     <td><?= date('d M Y H:i', strtotime($row['created_at'])) ?></td>
                                                     <td>
-                                                        <a href="<?= $row['file_name'] ?>.php" class="btn btn-primary btn-xs">
+                                                        <a href="<?= e($row['file_name']) ?>.php" class="btn btn-primary btn-xs">
                                                             <i class="fa fa-eye"></i> View
                                                         </a>
                                                         <button class="btn btn-danger btn-xs" 
-                                                                onclick="confirmDeleteCrud(<?= $row['id'] ?>, '<?= htmlspecialchars($row['module_title']) ?>', '<?= htmlspecialchars($row['table_name']) ?>')">
+                                                                data-id="<?= (int)$row['id'] ?>"
+                                                                data-title="<?= e($row['module_title']) ?>"
+                                                                data-table="<?= e($row['table_name']) ?>"
+                                                                data-file="<?= e($row['file_name']) ?>"
+                                                                onclick="confirmDeleteCrud(this)">
                                                             <i class="fa fa-trash"></i> Delete
                                                         </button>
                                                     </td>
@@ -212,65 +216,39 @@ if (isset($_SESSION['notification'])) {
         </div>
     </div>
 
-    <!-- Scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="assets/js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <script src="assets/js/plugins/select2/select2.full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php include 'template/scripts.php'; ?>
 
     <script>
-        // Delete CRUD confirmation with option to drop table
-        function confirmDeleteCrud(historyId, moduleTitle, tableName) {
+        // Delete CRUD confirmation with option to drop table (POST + CSRF)
+        function confirmDeleteCrud(btn) {
+            var historyId = btn.getAttribute('data-id');
+            var moduleTitle = btn.getAttribute('data-title');
+            var tableName = btn.getAttribute('data-table');
+            var fileName = btn.getAttribute('data-file');
+
             Swal.fire({
                 title: 'Delete CRUD: ' + moduleTitle + '?',
-                html: `
-                    <p>This will delete:</p>
-                    <ul style="text-align:left; margin-left:20px;">
-                        <li>View file (${moduleTitle.toLowerCase().replace(/\s+/g, '_')}.php)</li>
-                        <li>Core folder (core/${moduleTitle.toLowerCase().replace(/\s+/g, '_')}/)</li>
-                        <li>Sidebar menu entry</li>
-                    </ul>
-                    <hr>
-                    <label style="cursor:pointer;">
-                        <input type="checkbox" id="dropTableCheck"> 
-                        <strong style="color:#d33;">Also DROP the database table "${tableName}"</strong>
-                    </label>
-                `,
+                html: '<p>This will delete:</p>' +
+                    '<ul style="text-align:left; margin-left:20px;">' +
+                    '<li>View file (' + fileName + '.php)</li>' +
+                    '<li>Core folder (core/' + fileName + '/)</li>' +
+                    '<li>Sidebar menu entry</li>' +
+                    '</ul><hr>' +
+                    '<label style="cursor:pointer;"><input type="checkbox" id="dropTableCheck"> ' +
+                    '<strong style="color:#d33;">Also DROP the database table "' + tableName + '"</strong></label>',
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonColor: '#d33',
                 cancelButtonColor: '#3085d6',
                 confirmButtonText: 'Yes, delete it!',
                 cancelButtonText: 'Cancel'
-            }).then((result) => {
+            }).then(function(result) {
                 if (result.isConfirmed) {
                     var dropTable = document.getElementById('dropTableCheck').checked ? '1' : '0';
-                    
-                    // Create form and submit
-                    var form = document.createElement('form');
-                    form.method = 'POST';
-                    form.action = 'core/generator/delete_crud.php';
-                    
-                    var inputId = document.createElement('input');
-                    inputId.type = 'hidden';
-                    inputId.name = 'history_id';
-                    inputId.value = historyId;
-                    form.appendChild(inputId);
-                    
-                    var inputDrop = document.createElement('input');
-                    inputDrop.type = 'hidden';
-                    inputDrop.name = 'drop_table';
-                    inputDrop.value = dropTable;
-                    form.appendChild(inputDrop);
-                    
-                    document.body.appendChild(form);
-                    form.submit();
+                    postAction('core/generator/delete_crud.php', {
+                        history_id: historyId,
+                        drop_table: dropTable
+                    });
                 }
             });
         }
@@ -288,10 +266,33 @@ if (isset($_SESSION['notification'])) {
         // Pre-load tables for reference dropdown (reuse existing list)
         const allTables = <?= json_encode($tables) ?>;
 
+        function toggleMenuIconField() {
+            var val = $('#menu_group_id').val();
+            if (val === '0') {
+                $('#menu_icon_label, #menu_icon_wrap').show();
+            } else {
+                $('#menu_icon_label, #menu_icon_wrap').hide();
+            }
+        }
+
+        function humanizeField(field) {
+            return String(field || '')
+                .replace(/_/g, ' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .replace(/\b\w/g, function(ch) { return ch.toUpperCase(); });
+        }
+
+        function escapeAttr(str) {
+            return String(str || '').replace(/[&<>"']/g, function(m) {
+                return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
+            });
+        }
+
         function loadColumns() {
             var table = $('#table_select').val();
             if (!table) {
-                $('#columnsBody').html('<tr><td colspan="4" class="text-center">Select a table to load columns...</td></tr>');
+                $('#columnsBody').html('<tr><td colspan="6" class="text-center">Select a table to load columns...</td></tr>');
                 return;
             }
 
@@ -316,6 +317,9 @@ if (isset($_SESSION['notification'])) {
                         
                         // Column & Type
                         html += '<td><strong>'+col.Field+'</strong>' + (isPri ? ' <span class="badge badge-warning">PK</span>' : '') + '<br><small>'+col.Type+'</small></td>';
+
+                        // Display Label (editable)
+                        html += '<td><input type="text" name="cols['+col.Field+'][label]" class="form-control form-control-sm" value="'+escapeAttr(humanizeField(col.Field))+'" placeholder="Display Label"></td>';
                         
                         // Input Type
                         html += '<td>';

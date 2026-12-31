@@ -1,67 +1,84 @@
 <?php
-session_start();
+include('../connection/connection.php');
+include_once __DIR__ . '/count_table.php';
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    // 1. Connection
-    include('../connection/connection.php'); 
-    
-    // Check if connection is valid
-    if (!$conn || !isset($database_name)) {
-         $_SESSION['notification'] = "Database connection invalid.";
-         $_SESSION['notification_type'] = "error";
-         header("Location: ../index.php");
-         exit();
-    }
-
-    // 2. File Validation
-    if (!isset($_FILES["sql_file"]) || $_FILES["sql_file"]["error"] != 0) {
-         $_SESSION['notification'] = "No file uploaded or upload error.";
-         $_SESSION['notification_type'] = "error";
-         header("Location: ../index.php");
-         exit();
-    }
-
-    $sqlFile = $_FILES["sql_file"];
-    $fileExtension = pathinfo($sqlFile['name'], PATHINFO_EXTENSION);
-
-    if (strtolower($fileExtension) !== 'sql') {
-        $_SESSION['notification'] = "File must be .sql format.";
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../index.php");
-        exit();
-    }
-
-    // 3. Import Process
-    // Use the database name from connection.php (don't trust POST if we want to enforce the setup)
-    // Or if allowing switch, validate input. For now, let's use the one in connection.php
-    $targetDb = $database_name;
-
-    // Read content
-    $sqlContent = file_get_contents($sqlFile["tmp_name"]);
-
-    // Execute Multi Query
-    // Note: Database class might not support multi_query directly via simple query() method if it uses prepared statements for everything.
-    // So we use the mysqli object directly ($conn).
-    
-    mysqli_report(MYSQLI_REPORT_OFF); // Disable strict reporting for import to handle minor SQL errors gracefully if needed
-    
-    if (mysqli_multi_query($conn, $sqlContent)) {
-        // Consume all results to clear the buffer
-        do {
-            if ($result = mysqli_store_result($conn)) {
-                mysqli_free_result($result);
-            }
-        } while (mysqli_more_results($conn) && mysqli_next_result($conn));
-        
-        $_SESSION['notification'] = "Tables imported successfully to $targetDb.";
-        $_SESSION['notification_type'] = "success";
-    } else {
-        $_SESSION['notification'] = "Import Error: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../index.php');
+    exit();
 }
 
-// Redirect
-header("Location: ../index.php");
+if (!($conn instanceof mysqli) || empty($database_name)) {
+    $_SESSION['notification'] = 'Database connection invalid.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+// Block importing SQL once the application is already installed
+if (isAppInstalled($conn)) {
+    $_SESSION['notification'] = 'Application is already installed. SQL import is disabled.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+// Respect dynamic CSRF setting configured in step 1
+verifyCsrf(false, '../index.php', $conn);
+
+// Validate uploaded SQL file
+if (!isset($_FILES['sql_file'])) {
+    $_SESSION['notification'] = 'No SQL file uploaded.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+$validation = validateUploadedFile($_FILES['sql_file'], ['sql'], 10 * 1024 * 1024, false);
+if (!$validation['valid']) {
+    $_SESSION['notification'] = $validation['error'];
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+$sqlContent = file_get_contents($_FILES['sql_file']['tmp_name']);
+if ($sqlContent === false || trim($sqlContent) === '') {
+    $_SESSION['notification'] = 'Uploaded SQL file is empty.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+$targetDb = $database_name;
+
+// Disable strict exception mode while flushing multi_query statements
+mysqli_report(MYSQLI_REPORT_OFF);
+
+if (mysqli_multi_query($conn, $sqlContent)) {
+    $hasError = false;
+    $errorMsg = '';
+    do {
+        if ($result = mysqli_store_result($conn)) {
+            mysqli_free_result($result);
+        }
+        if (mysqli_errno($conn)) {
+            $hasError = true;
+            $errorMsg = mysqli_error($conn);
+            break;
+        }
+    } while (mysqli_more_results($conn) && mysqli_next_result($conn));
+
+    if ($hasError) {
+        $_SESSION['notification'] = 'Import Error: ' . $errorMsg;
+        $_SESSION['notification_type'] = 'error';
+    } else {
+        $_SESSION['notification'] = "Tables imported successfully to {$targetDb}.";
+        $_SESSION['notification_type'] = 'success';
+    }
+} else {
+    $_SESSION['notification'] = 'Import Error: ' . mysqli_error($conn);
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../index.php');
 exit();
-?>

@@ -1,53 +1,52 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
 header('Content-Type: application/json');
 
-// Check if user has permission (Superadmin only or appropriate role)
-// Adjust this check based on your specific role management system
-if (!isset($_SESSION['level'])) {
-    http_response_code(401);
-    echo json_encode(['status' => 'error', 'message' => 'Unauthorized']);
-    exit;
-}
+requirePermission($conn, 'user', 'update', '../../dashboard.php', true);
+verifyCsrf(true, null, $conn);
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_user = $_POST['id_user'] ?? '';
-
-    if (empty($id_user)) {
-        echo json_encode(['status' => 'error', 'message' => 'User ID is required']);
-        exit;
-    }
-
-    // Generate random 8 character password
-    $random_password = substr(str_shuffle("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"), 0, 8);
-    
-    // Hash the password using BCRYPT (as per add_user.php)
-    $hashed_password = password_hash($random_password, PASSWORD_DEFAULT);
-
-    // Update database
-    // Using mysqli directly as per pattern seen in other files, assuming $conn is mysqli object
-    // Or use $db helper if available. Based on user.php review, $conn is used.
-    
-    $stmt = $conn->prepare("UPDATE mst_user SET password = ? WHERE id_user = ?");
-    $stmt->bind_param("si", $hashed_password, $id_user);
-    
-    if ($stmt->execute()) {
-        echo json_encode([
-            'status' => 'success', 
-            'message' => 'Password reset successful',
-            'new_password' => $random_password
-        ]);
-    } else {
-        echo json_encode([
-            'status' => 'error', 
-            'message' => 'Failed to update password: ' . $stmt->error
-        ]);
-    }
-    
-    $stmt->close();
-} else {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     http_response_code(405);
-    echo json_encode(['status' => 'error', 'message' => 'Method not allowed']);
+    echo json_encode(['status' => 'error', 'message' => 'Method not allowed.']);
+    exit();
 }
+
+$id_user = (int)($_POST['id_user'] ?? 0);
+if ($id_user <= 0) {
+    echo json_encode(['status' => 'error', 'message' => 'Valid User ID is required.']);
+    exit();
+}
+
+try {
+    $target = $db->fetchRow('SELECT role_id FROM mst_user WHERE id_user = ? LIMIT 1', [$id_user]);
+    if (!$target) {
+        echo json_encode(['status' => 'error', 'message' => 'User not found.']);
+        exit();
+    }
+
+    if ((int)$target['role_id'] === 1) {
+        echo json_encode(['status' => 'error', 'message' => 'Cannot reset SuperAdmin password here.']);
+        exit();
+    }
+
+    // Cryptographically secure random 10-character password
+    $chars = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    $maxIdx = strlen($chars) - 1;
+    $random_password = '';
+    for ($i = 0; $i < 10; $i++) {
+        $random_password .= $chars[random_int(0, $maxIdx)];
+    }
+
+    $hashed_password = password_hash($random_password, PASSWORD_DEFAULT);
+    $db->update('mst_user', ['password' => $hashed_password], 'id_user = ?', [$id_user]);
+
+    echo json_encode([
+        'status' => 'success',
+        'message' => 'Password reset successful.',
+        'new_password' => $random_password,
+    ]);
+} catch (Throwable $e) {
+    echo json_encode(['status' => 'error', 'message' => 'Failed to reset password.']);
+}
+exit();

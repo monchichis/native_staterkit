@@ -1,0 +1,183 @@
+/* ==========================================================================
+   DataTables Global Styling (Bootstrap 4 + Inspinia Theme)
+   Pagination aligned LEFT, Info aligned RIGHT
+   ========================================================================== */
+
+div.dataTables_wrapper.container-fluid {
+    padding-left: 0;
+    padding-right: 0;
+}
+
+div.dataTables_wrapper div.dataTables_length label,
+div.dataTables_wrapper div.dataTables_filter label {
+    font-weight: 500;
+    font-size: 13px;
+    color: #555;
+    margin-bottom: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+div.dataTables_wrapper div.dataTables_length select {
+    width: auto;
+    min-width: 68px;
+    display: inline-block;
+    height: 32px;
+    padding: 3px 8px;
+    font-size: 13px;
+}
+
+div.dataTables_wrapper div.dataTables_filter {
+    text-align: right;
+}
+
+div.dataTables_wrapper div.dataTables_filter input {
+    margin-left: 4px;
+    display: inline-block;
+    width: auto;
+    min-width: 200px;
+    height: 32px;
+    padding: 4px 10px;
+    font-size: 13px;
+    border-radius: 4px;
+    border: 1px solid #e5e6e7;
+}
+
+div.dataTables_wrapper div.dataTables_filter input:focus {
+    border-color: #1ab394;
+    box-shadow: none;
+}
+
+/* Pagination on the LEFT */
+div.dataTables_wrapper div.dataTables_paginate {
+    text-align: left !important;
+    margin: 0;
+}
+
+div.dataTables_wrapper div.dataTables_paginate ul.pagination {
+    justify-content: flex-start !important;
+    margin: 0;
+    flex-wrap: wrap;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item .page-link {
+    font-size: 14px;
+    padding: 6px 14px;
+    color: #676a6c;
+    background-color: #fff;
+    border: 1px solid #dee2e6;
+    line-height: 1.42857143;
+    border-radius: 0;
+    margin-left: -1px;
+    box-shadow: none;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item:first-child .page-link {
+    margin-left: 0;
+    border-top-left-radius: 5px;
+    border-bottom-left-radius: 5px;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item:last-child .page-link {
+    border-top-right-radius: 5px;
+    border-bottom-right-radius: 5px;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item .page-link:hover {
+    color: #1ab394;
+    background-color: #f3f3f4;
+    border-color: #dee2e6;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item.active .page-link {
+    background-color: #1ab394;
+    border-color: #1ab394;
+    color: #fff;
+    font-weight: 500;
+    z-index: 2;
+}
+
+div.dataTables_wrapper div.dataTables_paginate .page-item.disabled .page-link {
+    color: #868e96;
+    background-color: #fff;
+    border-color: #dee2e6;
+    cursor: not-allowed;
+}
+
+/* Info text on the RIGHT */
+div.dataTables_wrapper div.dataTables_info {
+    padding-top: 0;
+    font-size: 12.5px;
+    color: #6c757d;
+    text-align: right;
+}
+
+/* Use FontAwesome icons instead of missing Glyphicons for sorting */
+table.dataTable thead .sorting,
+table.dataTable thead .sorting_asc,
+table.dataTable thead .sorting_desc,
+table.dataTable thead .sorting_asc_disabled,
+table.dataTable thead .sorting_desc_disabled {
+    position: relative;
+    padding-right: 26px !important;
+    cursor: pointer;
+}
+
+table.dataTable thead .sorting:after,
+table.dataTable thead .sorting_asc:after,
+table.dataTable thead .sorting_desc:after,
+table.dataTable thead .sorting_asc_disabled:after,
+table.dataTable thead .sorting_desc_disabled:after {
+    font-family: 'FontAwesome' !important;
+    position: absolute;
+    right: 8px;
+    top: 50%;
+    transform: translateY(-50%);
+    bottom: auto;
+    font-size: 12px;
+}
+
+table.dataTable thead .sorting:after {
+    content: "\f0dc";
+    opacity: 0.25;
+}
+
+table.dataTable thead .sorting_asc:after {
+    content: "\f0de";
+    opacity: 0.85;
+    color: #1ab394;
+}
+
+table.dataTable thead .sorting_desc:after {
+    content: "\f0dd";
+    opacity: 0.85;
+    color: #1ab394;
+}
+
+table.dataTable {
+    margin-top: 8px !important;
+    margin-bottom: 8px !important;
+    border-collapse: collapse !important;
+}
+
+table.dataTable thead th {
+    vertical-align: middle;
+    background-color: #f9fafb;
+    border-bottom: 2px solid #e7eaec !important;
+}
+
+table.dataTable tbody td {
+    vertical-align: middle;
+}
+
+@media (max-width: 767.98px) {
+    div.dataTables_wrapper div.dataTables_filter {
+        text-align: left;
+        margin-top: 8px;
+    }
+    div.dataTables_wrapper div.dataTables_info {
+        text-align: left;
+        margin-top: 8px;
+    }
+}

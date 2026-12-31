@@ -1,25 +1,42 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_submenu = $_POST["id"]; // Mendapatkan ID submenu dari form
-    $menu_id = $_POST["menu_id"]; // Mendapatkan ID menu dari form
-    $title = $_POST["title"]; // Mendapatkan judul submenu dari form
+requirePermission($conn, 'menu_submenu', 'update', '../../dashboard.php');
 
-    // Query untuk update data submenu berdasarkan ID
-    $query = "UPDATE user_sub_menu SET title = '$title' WHERE id = $id_submenu";
-
-    if (mysqli_query($conn, $query)) {
-        $_SESSION['notification'] = "Submenu updated successfully.";
-        $_SESSION['notification_type'] = "success";
-        header("Location: ../../menu-submenu.php"); // Redirect ke halaman menu setelah update
-        exit();
-    } else {
-        $_SESSION['notification'] = "Error updating submenu: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../menu-submenu.php"); // Redirect ke halaman menu dengan pesan error
-        exit();
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../menu-submenu.php');
+    exit();
 }
-?>
+
+verifyCsrf(false, '../../menu-submenu.php', $conn);
+
+$id_submenu = (int)($_POST['id'] ?? 0);
+$menu_id = (int)($_POST['menu_id'] ?? 0);
+$title = trim($_POST['title'] ?? '');
+
+if ($id_submenu <= 0 || $title === '') {
+    $_SESSION['notification'] = 'Invalid submenu data.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../menu-submenu.php');
+    exit();
+}
+
+try {
+    $updateData = ['title' => $title];
+    if ($menu_id > 0) {
+        $menuExists = $db->fetchRow('SELECT id FROM user_menu WHERE id = ? LIMIT 1', [$menu_id]);
+        if ($menuExists) {
+            $updateData['menu_id'] = $menu_id;
+        }
+    }
+
+    $db->update('user_sub_menu', $updateData, 'id = ?', [$id_submenu]);
+    $_SESSION['notification'] = 'Submenu updated successfully.';
+    $_SESSION['notification_type'] = 'success';
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error updating submenu.';
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../../menu-submenu.php');
+exit();

@@ -1,38 +1,64 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_user = intval($_POST["id_user"] ?? 0);
-    $nama = trim($_POST["nama"] ?? '');
-    $email = trim($_POST["email"] ?? '');
+requirePermission($conn, 'user', 'update', '../../dashboard.php');
 
-    if ($id_user <= 0 || empty($nama) || empty($email)) {
-        $_SESSION['notification'] = "Error: Invalid input data.";
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../user.php");
-        exit();
-    }
-    
-    // Update User
-    try {
-        $updateData = [
-            'nama' => $nama,
-            'email' => $email
-        ];
-        $whereClause = "id_user = ?";
-        $whereParams = [$id_user];
-        
-        $db->update('mst_user', $updateData, $whereClause, $whereParams);
-        
-        $_SESSION['notification'] = "User updated successfully.";
-        $_SESSION['notification_type'] = "success";
-    } catch (Exception $e) {
-         $_SESSION['notification'] = "Error updating: " . $e->getMessage();
-         $_SESSION['notification_type'] = "error";
-    }
-    
-    header("Location: ../../user.php");
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../user.php');
     exit();
 }
-?>
+
+verifyCsrf(false, '../../user.php', $conn);
+
+$id_user = (int)($_POST['id_user'] ?? 0);
+$nama = trim($_POST['nama'] ?? '');
+$email = trim($_POST['email'] ?? '');
+
+if ($id_user <= 0 || $nama === '' || $email === '') {
+    $_SESSION['notification'] = 'Invalid input data.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../user.php');
+    exit();
+}
+
+if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
+    $_SESSION['notification'] = 'Invalid email format.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../user.php');
+    exit();
+}
+
+try {
+    $target = $db->fetchRow('SELECT role_id FROM mst_user WHERE id_user = ? LIMIT 1', [$id_user]);
+    if (!$target) {
+        $_SESSION['notification'] = 'User not found.';
+        $_SESSION['notification_type'] = 'error';
+        header('Location: ../../user.php');
+        exit();
+    }
+
+    if ((int)$target['role_id'] === 1) {
+        $_SESSION['notification'] = 'SuperAdmin account cannot be modified here.';
+        $_SESSION['notification_type'] = 'error';
+        header('Location: ../../user.php');
+        exit();
+    }
+
+    $duplicate = $db->fetchRow('SELECT id_user FROM mst_user WHERE email = ? AND id_user != ? LIMIT 1', [$email, $id_user]);
+    if ($duplicate) {
+        $_SESSION['notification'] = 'Email address is already used by another account.';
+        $_SESSION['notification_type'] = 'error';
+        header('Location: ../../user.php');
+        exit();
+    }
+
+    $db->update('mst_user', ['nama' => $nama, 'email' => $email], 'id_user = ?', [$id_user]);
+    $_SESSION['notification'] = 'User updated successfully.';
+    $_SESSION['notification_type'] = 'success';
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error updating user.';
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../../user.php');
+exit();

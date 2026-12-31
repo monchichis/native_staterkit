@@ -5,61 +5,19 @@
 *
 -->
 <?php
-session_start();
-include('connection/connection.php');
-
-// Check apakah terdapat pesan notifikasi
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-
-    // Hapus variabel sesi setelah mengambil nilainya
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-
-    // Tampilkan notifikasi menggunakan JavaScript (Toastr)
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = {
-                    closeButton: true,
-                    progressBar: true,
-                    showMethod: 'slideDown',
-                    timeOut: 4000
-                };
-                toastr.$notificationType('$notification'); // Perbaikan disini
-            }, 1300);
-        </script>";
-}
+include_once('connection/connection.php');
+requirePermission($conn, 'menu_submenu', 'view', 'dashboard.php');
+$perm = new Permission($conn, (int)($_SESSION['role_id'] ?? 0), $_SESSION['level'] ?? null);
+$canCreate = $perm->can('menu_submenu', 'create');
+$canUpdate = $perm->can('menu_submenu', 'update');
+$canDelete = $perm->can('menu_submenu', 'delete');
 ?>
 
-<!DOCTYPE html>
-<html>
-
-<head>
-
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-
-    <title>INSPINIA | Dashboard</title>
-
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-
-    <!-- Toastr style -->
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-
-    <!-- Gritter -->
-    <link href="assets/js/plugins/gritter/jquery.gritter.css" rel="stylesheet">
-
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <!-- DataTables -->
-    <link href="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.css" rel="stylesheet">
-    <!-- Sweetalert -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11">
-</head>
-<?php include 'connection/connection.php';?>
+<?php
+$pageTitle = 'Menu & Submenu';
+$useDataTables = true;
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <!-- sidebar --> 
@@ -78,7 +36,7 @@ if (isset($_SESSION['notification'])) {
                     <h2>Menu Submenu</h2>
                     <ol class="breadcrumb">
                         <li class="breadcrumb-item">
-                            <a href="index.html">Home</a>
+                            <a href="dashboard.php">Home</a>
                         </li>
                         <li class="breadcrumb-item">
                             <a>Tables</a>
@@ -122,8 +80,8 @@ if (isset($_SESSION['notification'])) {
                                 </div>
                             </div>
                             <div class="ibox-content">
-                                <form action="core/menu/add_menu.php" method="POST" enctype="multipart/form-data">
-                                    <p>Sign in today for more expirience.</p>
+                                <form action="core/menu/add_menu.php" method="POST">
+                                    <?= csrfField($conn) ?>
                                     <div class="form-group row"><label class="col-lg-2 col-form-label">Menu</label>
 
                                         <div class="col-lg-6"><input type="text" placeholder="Nama Menu" class="form-control" name="menu">
@@ -179,7 +137,8 @@ if (isset($_SESSION['notification'])) {
                                 </div>
                             </div>
                             <div class="ibox-content">
-                                <form action="core/menu/add_submenu.php" method="POST" enctype="multipart/form-data">
+                                <form action="core/menu/add_submenu.php" method="POST">
+                                    <?= csrfField($conn) ?>
                                     
                                     <div class="form-group row"><label class="col-lg-2 col-form-label">Pilih Menu</label>
 
@@ -189,7 +148,7 @@ if (isset($_SESSION['notification'])) {
                                                 <?php  
                                                     $list_menu = mysqli_query($conn, "SELECT * FROM user_menu ");
                                                     foreach($list_menu as $lm):?>
-                                                        <option value="<?= $lm['id']?>"><?= $lm['menu']?></option>
+                                                        <option value="<?= (int)$lm['id'] ?>"><?= e($lm['menu']) ?></option>
                                                 <?php endforeach;?>
                                             </select>
                                         </div>
@@ -261,20 +220,24 @@ if (isset($_SESSION['notification'])) {
                                             ?>
                                                 <tr>
                                                     <td><?= $no++?></td>
-                                                    <td><i class="<?= $lm['icon']?>"></i> <?= $lm['menu']?></td>
+                                                    <td><i class="<?= e($lm['icon']) ?>"></i> <?= e($lm['menu']) ?></td>
                                                     <td>
                                                         <?php  
-                                                            $list_submenu = mysqli_query($conn, "SELECT * FROM user_sub_menu WHERE menu_id = '".$lm['id']."' ");
+                                                            $list_submenu = mysqli_query($conn, "SELECT * FROM user_sub_menu WHERE menu_id = '".(int)$lm['id']."' ");
                                                             if(mysqli_num_rows($list_submenu) > 0): // Periksa apakah ada submenu
                                                                 foreach($list_submenu as $lsm):
                                                         ?>
                                                                     <li>
-                                                                        <?= $lsm['title']?> 
+                                                                        <?= e($lsm['title']) ?> 
+                                                                        <?php if ($canUpdate): ?>
                                                                         <a href="#" class="btn btn-info btn-xs" data-toggle="modal" data-target="#ExampleModal" 
-                                                                            data-id_submenu="<?= $lsm['id']?>" data-menu-id="<?= $lm['menu_id']?>" data-title="<?= $lsm['title']?>">
+                                                                            data-id_submenu="<?= (int)$lsm['id'] ?>" data-menu-id="<?= (int)$lm['id'] ?>" data-title="<?= e($lsm['title']) ?>">
                                                                             Edit Submenu
                                                                         </a>
-                                                                        <a href="#" class="btn btn-danger btn-xs" onclick="confirmDelete(<?= $lsm['id']?>)">Delete Submenu</a>
+                                                                        <?php endif; ?>
+                                                                        <?php if ($canDelete): ?>
+                                                                        <a href="#" class="btn btn-danger btn-xs" onclick="confirmDelete(<?= (int)$lsm['id'] ?>)">Delete Submenu</a>
+                                                                        <?php endif; ?>
                                                                     </li>
                                                                     
                                                                     <hr>
@@ -285,18 +248,19 @@ if (isset($_SESSION['notification'])) {
                                                         <?php endif; ?>
                                                     </td>
                                                     <td>
-                                                        <!-- Edit Menu button - only show once per menu -->
+                                                        <?php if ($canUpdate): ?>
                                                         <a href="#" class="btn btn-info btn-xs" data-toggle="modal" data-target="#ExampleModalMenu" 
-                                                            data-id_menu="<?= $lm['id']?>" data-menu="<?= $lm['menu']?>" data-icon="<?= $lm['icon']?>">
+                                                            data-id_menu="<?= (int)$lm['id'] ?>" data-menu="<?= e($lm['menu']) ?>" data-icon="<?= e($lm['icon']) ?>">
                                                             Edit Menu
                                                         </a>
+                                                        <?php endif; ?>
                                                         <?php  
-                                                            $submenu_count = mysqli_query($conn, "SELECT COUNT(*) as count FROM user_sub_menu WHERE menu_id = '".$lm['id']."' ");
+                                                            $submenu_count = mysqli_query($conn, "SELECT COUNT(*) as count FROM user_sub_menu WHERE menu_id = '".(int)$lm['id']."' ");
                                                             $count_row = mysqli_fetch_assoc($submenu_count);
                                                             // Only show delete button if menu has no submenus
-                                                            if($count_row['count'] == 0):
+                                                            if($canDelete && $count_row['count'] == 0):
                                                         ?>
-                                                            <a href="#" class="btn btn-danger btn-xs" onclick="confirmDeleteMenu(<?= $lm['id']?>)">Delete Menu</a>
+                                                            <a href="#" class="btn btn-danger btn-xs" onclick="confirmDeleteMenu(<?= (int)$lm['id'] ?>)">Delete Menu</a>
                                                         <?php endif; ?>
                                                     </td>
                                                 </tr>
@@ -327,7 +291,8 @@ if (isset($_SESSION['notification'])) {
                         <small class="font-bold"></small>
                     </div>
                     <div class="modal-body">
-                        <form method="post" action="core/menu/edit_submenu.php" enctype="multipart/form-data">
+                        <form method="post" action="core/menu/edit_submenu.php">
+                            <?= csrfField($conn) ?>
                             
                                     <div class="form-group row"><label class="col-lg-2 col-form-label">Judul Submenu</label>
                                         <input type="hidden" name="id" value="" id="id_submenu">
@@ -359,7 +324,8 @@ if (isset($_SESSION['notification'])) {
                         <small class="font-bold"></small>
                     </div>
                     <div class="modal-body">
-                        <form method="post" action="core/menu/edit_menu.php" enctype="multipart/form-data">
+                        <form method="post" action="core/menu/edit_menu.php">
+                            <?= csrfField($conn) ?>
                             
                                     <div class="form-group row"><label class="col-lg-2 col-form-label">Menu</label>
                                         
@@ -389,49 +355,7 @@ if (isset($_SESSION['notification'])) {
         
     </div>
 
-    <!-- Mainly scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-
-    <!-- Flot -->
-    <script src="assets/js/plugins/flot/jquery.flot.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.tooltip.min.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.spline.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.resize.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.pie.js"></script>
-
-    <!-- Peity -->
-    <script src="assets/js/plugins/peity/jquery.peity.min.js"></script>
-    <script src="assets/js/demo/peity-demo.js"></script>
-
-    <!-- Custom and plugin javascript -->
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-
-    <!-- jQuery UI -->
-    <script src="assets/js/plugins/jquery-ui/jquery-ui.min.js"></script>
-
-    <!-- GITTER -->
-    <script src="assets/js/plugins/gritter/jquery.gritter.min.js"></script>
-
-    <!-- Sparkline -->
-    <script src="assets/js/plugins/sparkline/jquery.sparkline.min.js"></script>
-
-    <!-- Sparkline demo data  -->
-    <script src="assets/js/demo/sparkline-demo.js"></script>
-
-    <!-- ChartJS-->
-    <script src="assets/js/plugins/chartJs/Chart.min.js"></script>
-
-    <!-- Toastr -->
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <!-- DataTables -->
-    <script src="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.js"></script>
-    <!-- sweetalert2 -->
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php include 'template/scripts.php'; ?>
     <script>
         $(document).ready(function(){
             // Tangkap ID dan nilai Menu saat tombol "Edit Menu" diklik

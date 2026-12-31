@@ -3,20 +3,14 @@
  * Get permissions for a specific role
  * Returns JSON with module permissions
  */
-session_start();
-header('Content-Type: application/json');
-
 include('../../connection/connection.php');
 
-// Security check
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    echo json_encode(['error' => 'Unauthorized']);
-    exit();
-}
+header('Content-Type: application/json');
 
-$roleId = isset($_GET['role_id']) ? intval($_GET['role_id']) : 0;
+requireSuperAdmin('../../dashboard.php', true);
 
-if (!$roleId) {
+$roleId = isset($_GET['role_id']) ? (int)$_GET['role_id'] : 0;
+if ($roleId <= 0) {
     echo json_encode(['error' => 'Invalid role ID']);
     exit();
 }
@@ -28,13 +22,16 @@ $stmt->bind_param("i", $roleId);
 $stmt->execute();
 $result = $stmt->get_result();
 
-while ($row = $result->fetch_assoc()) {
-    $permissions[$row['module_name']] = [
-        'view' => (bool)$row['can_view'],
-        'create' => (bool)$row['can_create'],
-        'update' => (bool)$row['can_update'],
-        'delete' => (bool)$row['can_delete']
-    ];
+if ($result) {
+    while ($row = $result->fetch_assoc()) {
+        $permissions[strtolower(trim($row['module_name']))] = [
+            'view' => (bool)$row['can_view'],
+            'create' => (bool)$row['can_create'],
+            'update' => (bool)$row['can_update'],
+            'delete' => (bool)$row['can_delete']
+        ];
+    }
+    $result->free();
 }
 
 $stmt->close();

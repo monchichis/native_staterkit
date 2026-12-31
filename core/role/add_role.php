@@ -1,26 +1,39 @@
 <?php
-session_start(); // Panggil ini di awal file jika belum dipanggil
+include('../../connection/connection.php');
 
-include('../../connection/connection.php'); // Sesuaikan dengan path ke connection.php
+requirePermission($conn, 'list_role', 'create', '../../dashboard.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $role = $_POST["role"];
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../list_role.php');
+    exit();
+}
 
-    // Query untuk menambahkan data ke tabel role
-    $insert_query = "INSERT INTO user_role VALUES (NULL,'$role')";
-    // var_dump($insert_query);
-    if (mysqli_query($conn, $insert_query)) {
-        // Jika berhasil menambahkan data, set notifikasi dan redirect ke halaman yang diinginkan
-        $_SESSION['notification'] = "Role berhasil ditambahkan.";
-        $_SESSION['notification_type'] = "success";
-        header("Location: ../../list_role.php"); // Ganti dengan halaman yang benar
-        exit();
-    } else {
-        // Jika terjadi kesalahan, set notifikasi error
-        $_SESSION['notification'] = "Error: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../list_role.php"); // Ganti dengan halaman yang benar
+verifyCsrf(false, '../../list_role.php', $conn);
+
+$role = trim($_POST['role'] ?? '');
+if ($role === '') {
+    $_SESSION['notification'] = 'Role name is required.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../list_role.php');
+    exit();
+}
+
+try {
+    $existing = $db->fetchRow('SELECT id FROM user_role WHERE role = ? LIMIT 1', [$role]);
+    if ($existing) {
+        $_SESSION['notification'] = 'Role name already exists.';
+        $_SESSION['notification_type'] = 'error';
+        header('Location: ../../list_role.php');
         exit();
     }
+
+    $db->insert('user_role', ['role' => $role]);
+    $_SESSION['notification'] = 'Role berhasil ditambahkan.';
+    $_SESSION['notification_type'] = 'success';
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error adding role.';
+    $_SESSION['notification_type'] = 'error';
 }
-?>
+
+header('Location: ../../list_role.php');
+exit();

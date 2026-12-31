@@ -1,89 +1,111 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $database = $_POST["database"];
-    
-    // --- 1. Get list of CRUD generated files from sidebar ---
-    $sidebarPath = __DIR__ . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . 'template' . DIRECTORY_SEPARATOR . 'sidebar.php';
-    $rootPath = __DIR__ . DIRECTORY_SEPARATOR . '..' . DIRECTORY_SEPARATOR . '..';
-    $corePath = $rootPath . DIRECTORY_SEPARATOR . 'core';
-    
-    // Find CRUD generated files by scanning core folder for non-system directories
-    $systemFolders = ['generator', 'menu', 'permission', 'role', 'uninstall', 'user']; // System folders to keep
-    $deletedFiles = [];
-    $deletedFolders = [];
-    
-    // Scan core directory for CRUD generated folders
-    if (is_dir($corePath)) {
-        $folders = scandir($corePath);
-        foreach ($folders as $folder) {
-            if ($folder === '.' || $folder === '..') continue;
-            $folderPath = $corePath . DIRECTORY_SEPARATOR . $folder;
-            
-            // Skip system folders and files
-            if (!is_dir($folderPath) || in_array($folder, $systemFolders)) continue;
-            
-            // Check if this looks like a CRUD folder (has create.php, update.php, delete.php)
-            if (file_exists($folderPath . DIRECTORY_SEPARATOR . 'create.php') || 
-                file_exists($folderPath . DIRECTORY_SEPARATOR . 'update.php') ||
-                file_exists($folderPath . DIRECTORY_SEPARATOR . 'delete.php')) {
-                
-                // Delete the corresponding view file (e.g., produk.php)
-                $viewFile = $rootPath . DIRECTORY_SEPARATOR . $folder . '.php';
-                if (file_exists($viewFile)) {
-                    unlink($viewFile);
-                    $deletedFiles[] = $folder . '.php';
-                }
-                
-                // Delete the core folder recursively
-                deleteDirectory($folderPath);
-                $deletedFolders[] = 'core/' . $folder;
-            }
-        }
-    }
-    
-    // --- 2. Delete connection.php ---
-    $connectionFilePath = $rootPath . DIRECTORY_SEPARATOR . 'connection' . DIRECTORY_SEPARATOR . 'connection.php';
-    if (file_exists($connectionFilePath)) {
-        unlink($connectionFilePath);
-    }
+header('Content-Type: application/json');
 
-    // --- 3. Drop database ---
-    $dropDatabaseQuery = "DROP DATABASE `$database`";
-    
-    if (mysqli_query($conn, $dropDatabaseQuery)) {
-        $_SESSION['notification'] = "Uninstall successful. Deleted " . count($deletedFiles) . " view files and " . count($deletedFolders) . " core folders.";
-        $_SESSION['notification_type'] = "success";
-        header("Location: ../../index.php");
-        exit();
-    } else {
-        $_SESSION['notification'] = "Database drop failed: " . mysqli_error($conn) . ". But deleted " . count($deletedFiles) . " files.";
-        $_SESSION['notification_type'] = "warning";
-        header("Location: ../../index.php");
-        exit();
-    }
-    
-} else {
-    echo 'Invalid request method.';
+requireSuperAdmin('../../dashboard.php', true);
+verifyCsrf(true, null, $conn);
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['status' => 'error', 'message' => 'Invalid request method.']);
+    exit();
 }
 
-/**
- * Recursively delete a directory
- */
-function deleteDirectory($dir) {
-    if (!is_dir($dir)) return;
-    
+// Always use the configured database name from connection.php (never trust POST)
+$targetDatabase = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($database_name ?? ''));
+if ($targetDatabase === '') {
+    http_response_code(400);
+    echo json_encode(['status' => 'error', 'message' => 'Invalid configured database name.']);
+    exit();
+}
+
+$rootPath = realpath(__DIR__ . '/../..');
+$corePath = $rootPath . DIRECTORY_SEPARATOR . 'core';
+
+$systemFolders = [
+    'access_menu', 'api', 'database', 'foto_profile', 'generator', 'logo_aplikasi',
+    'menu', 'permission', 'role', 'serverside', 'uninstall', 'user'
+];
+$deletedFiles = [];
+$deletedFolders = [];
+
+function deleteDirectoryRecursive($dir) {
+    if (!is_dir($dir)) {
+        return;
+    }
     $files = array_diff(scandir($dir), ['.', '..']);
     foreach ($files as $file) {
         $path = $dir . DIRECTORY_SEPARATOR . $file;
         if (is_dir($path)) {
-            deleteDirectory($path);
+            deleteDirectoryRecursive($path);
         } else {
-            unlink($path);
+            @unlink($path);
         }
     }
-    rmdir($dir);
+    @rmdir($dir);
 }
-?>
+
+// 1. Delete CRUD generated folders & matching root view files
+if (is_dir($corePath)) {
+    $folders = scandir($corePath);
+    foreach ($folders as $folder) {
+        if ($folder === '.' || $folder === '..') {
+            continue;
+        }
+        $folderPath = $corePath . DIRECTORY_SEPARATOR . $folder;
+        if (!is_dir($folderPath) || in_array($folder, $systemFolders, true)) {
+            continue;
+        }
+
+        if (
+            file_exists($folderPath . DIRECTORY_SEPARATOR . 'create.php') ||
+            file_exists($folderPath . DIRECTORY_SEPARATOR . 'update.php') ||
+            file_exists($folderPath . DIRECTORY_SEPARATOR . 'delete.php')
+        ) {
+            $safeFolder = preg_replace('/[^a-zA-Z0-9_]/', '', $folder);
+            $viewFile = $rootPath . DIRECTORY_SEPARATOR . $safeFolder . '.php';
+            if (is_file($viewFile)) {
+                @unlink($viewFile);
+                $deletedFiles[] = $safeFolder . '.php';
+            }
+            deleteDirectoryRecursive($folderPath);
+            $deletedFolders[] = 'core/' . $safeFolder;
+        }
+    }
+}
+
+// 2. Drop configured database safely
+$dbDropped = false;
+$dbError = '';
+try {
+    if ($conn instanceof mysqli) {
+        $conn->query("DROP DATABASE IF EXISTS `{$targetDatabase}`");
+        $dbDropped = true;
+    }
+} catch (Throwable $e) {
+    $dbError = $e->getMessage();
+    error_log('Uninstall drop DB error: ' . $dbError);
+}
+
+// 3. Delete connection.php
+$connectionFilePath = $rootPath . DIRECTORY_SEPARATOR . 'connection' . DIRECTORY_SEPARATOR . 'connection.php';
+if (is_file($connectionFilePath)) {
+    @unlink($connectionFilePath);
+}
+
+// 4. Destroy current session cleanly
+$_SESSION = [];
+if (session_status() === PHP_SESSION_ACTIVE) {
+    session_destroy();
+}
+
+echo json_encode([
+    'status' => $dbDropped ? 'success' : 'warning',
+    'message' => $dbDropped
+        ? 'Uninstall successful. Deleted ' . count($deletedFiles) . ' view file(s) and ' . count($deletedFolders) . ' core folder(s).'
+        : 'Application files removed, but database drop encountered an error.',
+    'deleted_files' => $deletedFiles,
+    'deleted_folders' => $deletedFolders,
+]);
+exit();

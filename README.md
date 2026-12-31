@@ -27,15 +27,20 @@ Buat fitur CRUD (Create, Read, Update, Delete) dalam hitungan detik tanpa menuli
 - **Structure Manager**: Ubah struktur tabel (tambah/hapus kolom) tanpa melalui phpMyAdmin.
 - **History Migration**: Melacak perubahan yang dilakukan pada tabel.
 
-### 4. **Modern Dashboard & System Monitoring**
-- **System Resources**: Monitoring penggunaan RAM, CPU, dan Disk secara real-time.
-- **Neofetch Style Info**: Menampilkan informasi server dengan gaya terminal linux yang keren.
-- **Network Tools**: Cek status koneksi internet dan informasi SSID.
+### 4. **Modern Dashboard & Database Optimizer**
+- **KPI Summary Cards**: Ringkasan total user (aktif/nonaktif), role & permission, menu/submenu, dan tabel/modul CRUD.
+- **User Distribution Chart**: Grafik Doughnut lokal berbasis Chart.js.
+- **Quick Actions & Recent CRUD**: Pintasan manajemen cepat dan daftar modul hasil CRUD Generator terbaru.
+- **Database Storage & Optimizer**: Pantau ukuran & overhead setiap tabel, jalankan **Optimize All / per tabel**, **Analyze All**, dan **Check Integrity** langsung dari dashboard (tanpa polling & tanpa `shell_exec`).
+- **Security Health Checklist**: Ringkasan status CSRF dinamis, RBAC Default-Deny, proteksi `.htaccess`, versi PHP/MySQL, dan sisa disk.
 
-### 5. **User Management & Profile**
-- Pengaturan profil pengguna dengan upload foto.
-- Keamanan session yang terintegrasi.
-- Notifikasi interaktif menggunakan Toastr dan SweetAlert2.
+### 5. **User Management, Security & Profile**
+- Pengaturan profil pengguna dengan upload foto tervalidasi (ekstensi, MIME type, dan `getimagesize()`).
+- **Dynamic CSRF Protection**: dapat di-set **ON** atau **OFF** langsung saat instalasi (Step 1 & Step 3), dan dapat diubah kapan saja oleh SuperAdmin melalui tombol toggle di Dashboard.
+- **RBAC Default-Deny**: class `Permission` otomatis aktif untuk seluruh modul dan aksi (`view`, `create`, `update`, `delete`).
+- Keamanan session terintegrasi (`HttpOnly`, `SameSite=Lax`, `session_regenerate_id`).
+- Proteksi direktori sensitif (`connection/`, `database/`, `uploads/`, `core/logo_aplikasi/`, `core/foto_profile/`) menggunakan `.htaccess`.
+- Berjalan penuh secara **Online maupun Offline (Local)** — seluruh aset frontend (Bootstrap, FontAwesome, DataTables, SweetAlert2 v11, Toastr, Select2, Chart.js) disimpan **100% lokal (bebas CDN)** dengan layout partial terpusat (`template/head.php`, `template/scripts.php`).
 
 ---
 
@@ -70,8 +75,8 @@ Ikuti langkah-langkah berikut untuk menjalankan project di lokal:
    - Sistem akan otomatis membuat database dan table-table yang diperlukan.
 
 4. **Login Default**
-   - **Username**: `superadmin`
-   - **Password**: `admin123` *(Suaikan di database jika perlu)*
+   - **Email / Username**: `superadmin@app.com`
+   - **Password**: `superadmin` *(Segera ubah password setelah login pertama)*
 
 ---
 

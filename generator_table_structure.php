@@ -1,57 +1,36 @@
 <?php
-session_start();
-include('connection/connection.php');
+include_once('connection/connection.php');
 
 // Security Check
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    header("Location: index.php");
-    exit();
-}
+requireSuperAdmin('dashboard.php');
 
-$tableName = $_GET['table'] ?? '';
+$tableName = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($_GET['table'] ?? ''));
 if (empty($tableName)) {
     header("Location: generator_table.php");
     exit();
 }
 
-// Fetch Columns via DESCRIBE or SHOW FULL COLUMNS
+// Fetch Columns via SHOW FULL COLUMNS
 $columns = [];
-$result = $conn->query("SHOW FULL COLUMNS FROM `$tableName`");
-if ($result) {
-    while ($row = $result->fetch_assoc()) {
-        $columns[] = $row;
+try {
+    $result = $conn->query("SHOW FULL COLUMNS FROM `{$tableName}`");
+    if ($result) {
+        while ($row = $result->fetch_assoc()) {
+            $columns[] = $row;
+        }
+        $result->free();
     }
-} else {
-    die("Table not found or error: " . $conn->error);
-}
-
-// Check Notification
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = { closeButton: true, progressBar: true, timeOut: 4000 };
-                toastr.$notificationType('$notification');
-            }, 1000);
-          </script>";
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Table not found.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: generator_table.php');
+    exit();
 }
 ?>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Structure: <?= $tableName ?> | Native Starterkit</title>
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11">
-</head>
+<?php
+$pageTitle = 'Structure: ' . $tableName;
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <?php include 'template/sidebar.php'; ?>
@@ -100,7 +79,8 @@ if (isset($_SESSION['notification'])) {
                             </div>
                             <div class="ibox-content">
                                 <form action="core/generator/manage_pk.php" method="POST" id="structureForm">
-                                    <input type="hidden" name="table_name" value="<?= $tableName ?>">
+                                    <?= csrfField($conn) ?>
+                                    <input type="hidden" name="table_name" value="<?= e($tableName) ?>">
                                     <input type="hidden" name="action" id="formAction" value="set">
                                     
                                     <div class="mb-3">
@@ -186,7 +166,8 @@ if (isset($_SESSION['notification'])) {
                             </div>
                             <div class="ibox-content">
                                 <form action="core/generator/add_column.php" method="POST">
-                                    <input type="hidden" name="table_name" value="<?= $tableName ?>">
+                                    <?= csrfField($conn) ?>
+                                    <input type="hidden" name="table_name" value="<?= e($tableName) ?>">
                                     
                                     <table class="table table-bordered" id="addColumnsTable">
                                         <thead>
@@ -233,7 +214,8 @@ if (isset($_SESSION['notification'])) {
                 </div>
                 <div class="modal-body">
                     <form action="core/generator/modify_column.php" method="POST">
-                        <input type="hidden" name="table_name" value="<?= $tableName ?>">
+                        <?= csrfField($conn) ?>
+                        <input type="hidden" name="table_name" value="<?= e($tableName) ?>">
                         <input type="hidden" name="old_name" id="mod_old_name">
                         
                         <div class="form-group">
@@ -264,8 +246,9 @@ if (isset($_SESSION['notification'])) {
                 </div>
                 <div class="modal-body">
                     <form action="core/generator/manage_pk.php" method="POST">
-                        <input type="hidden" name="table_name" value="<?= $tableName ?>">
-                        <input type="hidden" name="action" value="add">
+                        <?= csrfField($conn) ?>
+                        <input type="hidden" name="table_name" value="<?= e($tableName) ?>">
+                        <input type="hidden" name="action" value="set">
                         
                         <div class="form-group">
                             <label>Select Columns</label>
@@ -284,16 +267,7 @@ if (isset($_SESSION['notification'])) {
         </div>
     </div>
 
-    <!-- Scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="assets/js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php include 'template/scripts.php'; ?>
 
     <script>
         let rowCount = 0;
@@ -340,7 +314,7 @@ if (isset($_SESSION['notification'])) {
                 confirmButtonText: 'Yes, drop it!'
             }).then((result) => {
                 if (result.isConfirmed) {
-                    window.location.href = 'core/generator/drop_column.php?table=' + table + '&column=' + column;
+                    postAction('core/generator/drop_column.php', { table: table, column: column });
                 }
             })
         }
@@ -364,8 +338,7 @@ if (isset($_SESSION['notification'])) {
 
         function toggleAI(table, column, isChecked) {
             const enable = isChecked ? 1 : 0;
-            // Optional: Confirm if enabling?
-            window.location.href = 'core/generator/toggle_ai.php?table=' + table + '&column=' + column + '&enable=' + enable;
+            postAction('core/generator/toggle_ai.php', { table: table, column: column, enable: enable });
         }
 
         function submitDropPK() {

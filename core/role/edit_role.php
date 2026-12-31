@@ -1,24 +1,40 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_role = $_POST["id"]; // Mendapatkan ID dari form
-    $nama_role = $_POST["role"]; // Mendapatkan nama role dari form
+requirePermission($conn, 'list_role', 'update', '../../dashboard.php');
 
-    // Query untuk update data role berdasarkan ID
-    $query = "UPDATE user_role SET role = '$nama_role' WHERE id = $id_role";
-
-    if (mysqli_query($conn, $query)) {
-        $_SESSION['notification'] = "Role updated successfully.";
-        $_SESSION['notification_type'] = "success";
-        header("Location: ../../list_role.php"); // Redirect ke halaman role setelah update
-        exit();
-    } else {
-        $_SESSION['notification'] = "Error updating role: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../list_role.php"); // Redirect ke halaman role dengan pesan error
-        exit();
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../list_role.php');
+    exit();
 }
-?>
+
+verifyCsrf(false, '../../list_role.php', $conn);
+
+$id_role = (int)($_POST['id'] ?? 0);
+$nama_role = trim($_POST['role'] ?? '');
+
+if ($id_role <= 0 || $nama_role === '') {
+    $_SESSION['notification'] = 'Invalid role data.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../list_role.php');
+    exit();
+}
+
+if ($id_role === 1) {
+    $_SESSION['notification'] = 'SuperAdmin role cannot be modified.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../list_role.php');
+    exit();
+}
+
+try {
+    $db->update('user_role', ['role' => $nama_role], 'id = ?', [$id_role]);
+    $_SESSION['notification'] = 'Role updated successfully.';
+    $_SESSION['notification_type'] = 'success';
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error updating role.';
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../../list_role.php');
+exit();

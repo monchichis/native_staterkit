@@ -1,23 +1,32 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if (!isset($_SESSION['username'])) { exit(); }
+requirePermission($conn, 'jenis_produk', 'delete', '../../dashboard.php');
 
-if (isset($_GET['id'])) {
-    $id = $_GET['id'];
-    $query = "DELETE FROM `jenis_produk` WHERE `id` = ?";
-    $stmt = $conn->prepare($query);
-    $stmt->bind_param("s", $id);
-    if ($stmt->execute()) {
-        $_SESSION['notification'] = "Data deleted successfully.";
-        $_SESSION['notification_type'] = "success";
-    } else {
-        $_SESSION['notification'] = "Error: " . $stmt->error;
-        $_SESSION['notification_type'] = "error";
-    }
-    $stmt->close();
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    $_SESSION['notification'] = 'Invalid request method.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../jenis_produk.php');
+    exit();
 }
-header("Location: ../../jenis_produk.php");
+
+verifyCsrf(false, '../../jenis_produk.php', $conn);
+
+$id = $_POST['id'] ?? '';
+if ($id === '') {
+    header('Location: ../../jenis_produk.php');
+    exit();
+}
+
+$stmt = $conn->prepare("DELETE FROM `jenis_produk` WHERE `id` = ?");
+$stmt->bind_param('s', $id);
+if ($stmt->execute()) {
+    $_SESSION['notification'] = 'Data deleted successfully.';
+    $_SESSION['notification_type'] = 'success';
+} else {
+    $_SESSION['notification'] = 'Error deleting data.';
+    $_SESSION['notification_type'] = 'error';
+}
+$stmt->close();
+header('Location: ../../jenis_produk.php');
 exit();
-?>

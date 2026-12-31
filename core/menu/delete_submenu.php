@@ -1,25 +1,31 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_submenu = $_POST["id_submenu"]; // Mendapatkan ID submenu dari form
+header('Content-Type: application/json');
 
-    // Query untuk menghapus data submenu berdasarkan ID
-    $query = "DELETE FROM user_sub_menu WHERE id = $id_submenu";
+requirePermission($conn, 'menu_submenu', 'delete', '../../dashboard.php', true);
+verifyCsrf(true, null, $conn);
 
-    if (mysqli_query($conn, $query)) {
-        $_SESSION['notification'] = "Submenu deleted successfully.";
-        $_SESSION['notification_type'] = "success";
-        // Jika berhasil dihapus, tidak perlu redirect ke halaman menu karena kita melakukan operasi AJAX
-        // header("Location: ../../menu-submenu.php");
-        exit();
-    } else {
-        $_SESSION['notification'] = "Error deleting submenu: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        // Jika terjadi kesalahan, tidak perlu redirect ke halaman menu karena kita melakukan operasi AJAX
-        // header("Location: ../../menu-submenu.php");
-        exit();
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['status' => 'error', 'message' => 'Method not allowed.']);
+    exit();
 }
-?>
+
+$id_submenu = (int)($_POST['id_submenu'] ?? 0);
+if ($id_submenu <= 0) {
+    echo json_encode(['status' => 'error', 'message' => 'Invalid Submenu ID.']);
+    exit();
+}
+
+try {
+    $db->delete('user_sub_menu', 'id = ?', [$id_submenu]);
+    $_SESSION['notification'] = 'Submenu deleted successfully.';
+    $_SESSION['notification_type'] = 'success';
+    echo json_encode(['status' => 'success', 'message' => 'Submenu deleted successfully.']);
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error deleting submenu.';
+    $_SESSION['notification_type'] = 'error';
+    echo json_encode(['status' => 'error', 'message' => 'Error deleting submenu.']);
+}
+exit();

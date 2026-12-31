@@ -1,92 +1,77 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    die("Access Denied");
-}
+requireSuperAdmin('../../dashboard.php');
 
-/* Helper function to remove Auto Increment if exists */
 function removeAutoIncrement($conn, $table) {
-    // Find column with auto_increment
-    $result = $conn->query("SHOW COLUMNS FROM `$table` WHERE Extra LIKE '%auto_increment%'");
+    $result = $conn->query("SHOW COLUMNS FROM `{$table}` WHERE Extra LIKE '%auto_increment%'");
     if ($result && $result->num_rows > 0) {
         $row = $result->fetch_assoc();
+        $result->free();
         $colName = $row['Field'];
         $colType = $row['Type'];
-        // Assume NOT NULL for PK columns slightly safer to preserve
-        // Usually AI columns are PKs and thus NOT NULL.
-        
-        $sql = "ALTER TABLE `$table` MODIFY `$colName` $colType NOT NULL";
-        if (!$conn->query($sql)) {
-            throw new Exception("Failed to remove Auto Increment from `$colName`: " . $conn->error);
-        }
+        $conn->query("ALTER TABLE `{$table}` MODIFY `{$colName}` {$colType} NOT NULL");
     }
 }
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $table = preg_replace('/[^a-zA-Z0-9_]/', '', $_POST['table_name']);
-    $action = $_POST['action']; // 'set' or 'drop'
-
-    if (empty($table)) {
-        $_SESSION['notification'] = "Invalid table.";
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../generator_table.php");
-        exit();
-    }
-
-    try {
-        if ($action === 'drop') {
-            // 1. Remove AI if exists
-            removeAutoIncrement($conn, $table);
-            
-            // 2. Drop PK
-            $sql = "ALTER TABLE `$table` DROP PRIMARY KEY";
-            if ($conn->query($sql) === TRUE) {
-                $_SESSION['notification'] = "Primary Key dropped successfully.";
-                $_SESSION['notification_type'] = "success";
-            } else {
-                throw new Exception($conn->error);
-            }
-
-        } elseif ($action === 'set') {
-            // 1. Remove AI if exists (Crucial step to avoid 1075 error)
-            removeAutoIncrement($conn, $table);
-
-            // 2. Drop existing PK (Ignore error if none)
-            try {
-               $conn->query("ALTER TABLE `$table` DROP PRIMARY KEY"); 
-            } catch (Exception $e) {
-                // Ignore, maybe no PK existed
-            }
-
-            // 3. Add New PK
-            $columns = $_POST['pk_columns'] ?? [];
-            if (empty($columns)) {
-                throw new Exception("No columns selected for Primary Key.");
-            }
-
-            // Sanitize column names
-            $sanitizedCols = array_map(function($col) {
-                return "`" . preg_replace('/[^a-zA-Z0-9_]/', '', $col) . "`";
-            }, $columns);
-            
-            $colString = implode(", ", $sanitizedCols);
-            $sql = "ALTER TABLE `$table` ADD PRIMARY KEY ($colString)";
-
-            if ($conn->query($sql) === TRUE) {
-                $_SESSION['notification'] = "Primary Key updated successfully.";
-                $_SESSION['notification_type'] = "success";
-            } else {
-                throw new Exception($conn->error);
-            }
-        }
-    } catch (Exception $e) {
-        $_SESSION['notification'] = "Error: " . $e->getMessage();
-        $_SESSION['notification_type'] = "error";
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../generator_table.php');
+    exit();
 }
 
-header("Location: ../../generator_table_structure.php?table=" . $table);
+verifyCsrf(false, '../../generator_table.php', $conn);
+
+$table = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($_POST['table_name'] ?? ''));
+$action = (string)($_POST['action'] ?? '');
+
+if ($table === '') {
+    $_SESSION['notification'] = 'Invalid table.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../generator_table.php');
+    exit();
+}
+
+try {
+    if ($action === 'drop') {
+        removeAutoIncrement($conn, $table);
+        $conn->query("ALTER TABLE `{$table}` DROP PRIMARY KEY");
+        $_SESSION['notification'] = 'Primary Key dropped successfully.';
+        $_SESSION['notification_type'] = 'success';
+    } elseif ($action === 'set' || $action === 'add') {
+        $columns = $_POST['pk_columns'] ?? [];
+        if (!is_array($columns) || empty($columns)) {
+            throw new Exception('No columns selected for Primary Key.');
+        }
+
+        removeAutoIncrement($conn, $table);
+
+        try {
+            $conn->query("ALTER TABLE `{$table}` DROP PRIMARY KEY");
+        } catch (Throwable $e) {
+            // No existing PK to drop
+        }
+
+        $sanitizedCols = [];
+        foreach ($columns as $col) {
+            $clean = preg_replace('/[^a-zA-Z0-9_]/', '', (string)$col);
+            if ($clean !== '') {
+                $sanitizedCols[] = "`{$clean}`";
+            }
+        }
+        if (empty($sanitizedCols)) {
+            throw new Exception('No valid columns selected for Primary Key.');
+        }
+
+        $conn->query("ALTER TABLE `{$table}` ADD PRIMARY KEY (" . implode(', ', $sanitizedCols) . ')');
+        $_SESSION['notification'] = 'Primary Key updated successfully.';
+        $_SESSION['notification_type'] = 'success';
+    } else {
+        throw new Exception('Invalid primary key action.');
+    }
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error: ' . $e->getMessage();
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../../generator_table_structure.php?table=' . urlencode($table));
 exit();
-?>

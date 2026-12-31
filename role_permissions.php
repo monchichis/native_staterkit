@@ -1,14 +1,8 @@
 <?php
-session_start();
-include('connection/connection.php');
+include_once('connection/connection.php');
 
 // Security Check - SuperAdmin only
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    $_SESSION['notification'] = "Unauthorized access.";
-    $_SESSION['notification_type'] = "error";
-    header("Location: index.php");
-    exit();
-}
+requireSuperAdmin('dashboard.php');
 
 // Get role_id from URL
 $roleId = isset($_GET['role_id']) ? intval($_GET['role_id']) : 0;
@@ -34,34 +28,11 @@ if ($result) {
         $roles[] = $row;
     }
 }
-
-// Check Notification
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = { closeButton: true, progressBar: true, timeOut: 4000 };
-                toastr.$notificationType('$notification');
-            }, 1000);
-          </script>";
-}
 ?>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Role Permissions | Native Starterkit</title>
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <link href="assets/css/plugins/select2/select2.min.css" rel="stylesheet">
-    <style>
+<?php
+$pageTitle = 'Role Permissions';
+$useSelect2 = true;
+$extraCss = '<style>
         .permission-matrix th, .permission-matrix td {
             text-align: center;
             vertical-align: middle;
@@ -88,8 +59,9 @@ if (isset($_SESSION['notification'])) {
             border-radius: 5px;
             margin-bottom: 20px;
         }
-    </style>
-</head>
+    </style>';
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <?php include 'template/sidebar.php'; ?>
@@ -215,17 +187,7 @@ if (isset($_SESSION['notification'])) {
         </div>
     </div>
 
-    <!-- Scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="assets/js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <script src="assets/js/plugins/select2/select2.full.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php include 'template/scripts.php'; ?>
 
     <script>
         let currentModules = [];
@@ -289,6 +251,12 @@ if (isset($_SESSION['notification'])) {
             });
         }
 
+        function escapeHtmlPerm(str) {
+            return String(str).replace(/[&<>"']/g, function(m) {
+                return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m];
+            });
+        }
+
         function renderPermissionMatrix() {
             var html = '';
 
@@ -297,9 +265,16 @@ if (isset($_SESSION['notification'])) {
             } else {
                 currentModules.forEach(function(module) {
                     var perms = currentPermissions[module.name] || { view: false, create: false, update: false, delete: false };
-                    
-                    html += '<tr class="module-row" data-module="' + module.name + '">';
-                    html += '<td><strong>' + module.display + '</strong><br><small class="text-muted">' + module.name + '</small></td>';
+                    var badgeClass = 'badge-secondary';
+                    if (module.type === 'system') badgeClass = 'badge-info';
+                    else if (module.type === 'crud') badgeClass = 'badge-primary';
+                    else if (module.type === 'submenu') badgeClass = 'badge-success';
+                    else if (module.type === 'menu') badgeClass = 'badge-warning';
+
+                    var groupLabel = module.group ? '<span class="badge ' + badgeClass + ' ml-1">' + escapeHtmlPerm(module.group) + '</span>' : '';
+
+                    html += '<tr class="module-row" data-module="' + escapeHtmlPerm(module.name) + '">';
+                    html += '<td><strong>' + escapeHtmlPerm(module.display) + '</strong> ' + groupLabel + '<br><small class="text-muted">' + escapeHtmlPerm(module.name) + '</small></td>';
                     html += '<td><input type="checkbox" class="permission-check perm-view" ' + (perms.view ? 'checked' : '') + '></td>';
                     html += '<td><input type="checkbox" class="permission-check perm-create" ' + (perms.create ? 'checked' : '') + '></td>';
                     html += '<td><input type="checkbox" class="permission-check perm-update" ' + (perms.update ? 'checked' : '') + '></td>';
@@ -311,10 +286,29 @@ if (isset($_SESSION['notification'])) {
             $('#permissionBody').html(html);
         }
 
+        // Auto-sync row checkboxes: Create/Update/Delete require View; unchecking View clears all
+        $(document).on('change', '.perm-create, .perm-update, .perm-delete', function() {
+            if ($(this).is(':checked')) {
+                $(this).closest('tr').find('.perm-view').prop('checked', true);
+            }
+        });
+        $(document).on('change', '.perm-view', function() {
+            if (!$(this).is(':checked')) {
+                $(this).closest('tr').find('.perm-create, .perm-update, .perm-delete').prop('checked', false);
+            }
+        });
+
         function checkAllColumn(action) {
             var checkboxes = $('.perm-' + action);
             var allChecked = checkboxes.filter(':checked').length === checkboxes.length;
-            checkboxes.prop('checked', !allChecked);
+            var targetState = !allChecked;
+            checkboxes.prop('checked', targetState);
+
+            if (action !== 'view' && targetState) {
+                $('.perm-view').prop('checked', true);
+            } else if (action === 'view' && !targetState) {
+                $('.perm-create, .perm-update, .perm-delete').prop('checked', false);
+            }
         }
 
         function toggleAddModule() {

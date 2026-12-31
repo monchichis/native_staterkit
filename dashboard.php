@@ -1,829 +1,941 @@
-<!--
-*
-*  INSPINIA - Responsive Admin Theme
-*  version 2.9.2
-*
--->
-<?php 
-    include('connection/connection.php');
-    // Check Session (starts session if needed)
-    checkSession();
-    
-    // Check apakah terdapat pesan notifikasi
-    if (isset($_SESSION['notification'])) {
-        $notification = $_SESSION['notification'];
-        $notificationType = $_SESSION['notification_type'];
+<?php
+include_once('connection/connection.php');
+requireLogin('index.php');
 
-        // Hapus variabel sesi setelah mengambil nilainya
-        unset($_SESSION['notification']);
-        unset($_SESSION['notification_type']);
+if (!function_exists('dashFormatBytes')) {
+    function dashFormatBytes($bytes, $precision = 2)
+    {
+        $units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        $bytes = max(0, (float)$bytes);
+        $pow = $bytes > 0 ? floor(log($bytes) / log(1024)) : 0;
+        $pow = min($pow, count($units) - 1);
+        return round($bytes / pow(1024, $pow), $precision) . ' ' . $units[$pow];
+    }
+}
 
-        // Tampilkan notifikasi menggunakan JavaScript (Toastr)
-        // Use json_encode to properly escape quotes and special characters
-        $safeNotification = json_encode($notification);
-        echo "<script>
-                setTimeout(function() {
-                    toastr.options = {
-                        closeButton: true,
-                        progressBar: true,
-                        showMethod: 'slideDown',
-                        timeOut: 4000
-                    };
-                    toastr.$notificationType($safeNotification); 
-                }, 1300);
-            </script>";
+$isSuperAdmin = (($_SESSION['level'] ?? '') === 'SuperAdmin');
+$csrfIsOn = isCsrfEnabled($conn);
+
+// SuperAdmin metrics (pure SQL & PHP — zero shell_exec, zero external polling)
+$totalUsers = 0;
+$activeUsers = 0;
+$inactiveUsers = 0;
+$totalRoles = 0;
+$totalPermissions = 0;
+$totalMenus = 0;
+$totalSubmenus = 0;
+$totalCrudModules = 0;
+$roleChartLabels = [];
+$roleChartCounts = [];
+$recentCrud = [];
+$recentUsers = [];
+$dbTables = [];
+$totalDbSize = 0;
+$totalDbOverhead = 0;
+$securityChecks = [];
+$envInfo = [];
+
+// Non-SuperAdmin accessible modules
+$userAllowedModules = [];
+
+if ($isSuperAdmin && ($conn instanceof mysqli)) {
+    // 1. KPI: Users
+    $row = @$db->fetchRow('SELECT COUNT(*) AS total, SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active_cnt FROM mst_user');
+    if ($row) {
+        $totalUsers = (int)$row['total'];
+        $activeUsers = (int)($row['active_cnt'] ?? 0);
+        $inactiveUsers = max(0, $totalUsers - $activeUsers);
     }
 
-    function isShellEnabled() {
-        return function_exists('shell_exec') && !in_array('shell_exec', array_map('trim', explode(',', ini_get('disable_functions'))));
+    // 2. KPI: Roles & Permissions
+    $rRole = @$db->fetchRow('SELECT COUNT(*) AS total FROM user_role');
+    $totalRoles = (int)($rRole['total'] ?? 0);
+    try {
+        $rPerm = $db->fetchRow('SELECT COUNT(*) AS total FROM role_permissions');
+        $totalPermissions = (int)($rPerm['total'] ?? 0);
+    } catch (Throwable $e) {
+        $totalPermissions = 0;
     }
 
-    // Hanya berfungsi di lingkungan Windows
-    function getConnectedSSID() {
-        if (!isShellEnabled()) return 'N/A';
-        
-        $output = @shell_exec('netsh wlan show interfaces');
-        if ($output) {
-            preg_match('/SSID\s*:\s*(.*)/i', $output, $matches);
-            return isset($matches[1]) ? trim($matches[1]) : 'Not connected to Wi-Fi';
+    // 3. KPI: Menu & Submenu
+    $rMenu = @$db->fetchRow('SELECT COUNT(*) AS total FROM user_menu');
+    $totalMenus = (int)($rMenu['total'] ?? 0);
+    $rSub = @$db->fetchRow('SELECT COUNT(*) AS total FROM user_sub_menu WHERE is_active = 1');
+    $totalSubmenus = (int)($rSub['total'] ?? 0);
+
+    // 4. Role distribution for Chart.js Doughnut
+    $roleRows = $db->fetchAll(
+        'SELECT ur.role, COUNT(mu.id_user) AS total
+         FROM user_role ur
+         LEFT JOIN mst_user mu ON mu.role_id = ur.id
+         GROUP BY ur.id, ur.role
+         ORDER BY total DESC, ur.role ASC'
+    );
+    foreach ($roleRows as $rr) {
+        $roleChartLabels[] = $rr['role'];
+        $roleChartCounts[] = (int)$rr['total'];
+    }
+
+    // 5. Recent CRUD modules
+    try {
+        $tblCheck = $conn->query("SHOW TABLES LIKE 'crud_history'");
+        if ($tblCheck instanceof mysqli_result && $tblCheck->num_rows > 0) {
+            $tblCheck->free();
+            $cntCrud = $db->fetchRow('SELECT COUNT(*) AS total FROM crud_history');
+            $totalCrudModules = (int)($cntCrud['total'] ?? 0);
+            $recentCrud = $db->fetchAll('SELECT id, module_title, table_name, file_name, created_at FROM crud_history ORDER BY created_at DESC LIMIT 5');
         }
-        return 'Unknown';
+    } catch (Throwable $e) {
+        $totalCrudModules = 0;
+        $recentCrud = [];
     }
 
-    $ssid = getConnectedSSID();
-
-    $systemInfo = '';
-    if (isShellEnabled()) {
-        if (strtoupper(substr(PHP_OS, 0, 3)) !== 'WIN') {
-            $systemInfo = @shell_exec('uname -a');
-        } else {
-            // Limited to 300 chars to avoid massive output
-            $systemInfo = substr(@shell_exec('systeminfo'), 0, 1000) . '...';
+    // 6. Database table stats (information_schema — instant)
+    if (!empty($database_name)) {
+        $stmtTables = $conn->prepare(
+            "SELECT
+                TABLE_NAME AS name,
+                COALESCE(ENGINE, 'Unknown') AS engine,
+                COALESCE(TABLE_ROWS, 0) AS row_count,
+                COALESCE(DATA_LENGTH, 0) AS data_bytes,
+                COALESCE(INDEX_LENGTH, 0) AS index_bytes,
+                COALESCE(DATA_FREE, 0) AS overhead_bytes
+             FROM information_schema.TABLES
+             WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'
+             ORDER BY (COALESCE(DATA_LENGTH, 0) + COALESCE(INDEX_LENGTH, 0)) DESC, TABLE_NAME ASC"
+        );
+        if ($stmtTables) {
+            $stmtTables->bind_param('s', $database_name);
+            $stmtTables->execute();
+            $resTables = $stmtTables->get_result();
+            if ($resTables) {
+                while ($t = $resTables->fetch_assoc()) {
+                    $sizeBytes = (int)$t['data_bytes'] + (int)$t['index_bytes'];
+                    $overheadBytes = (int)$t['overhead_bytes'];
+                    $totalDbSize += $sizeBytes;
+                    $totalDbOverhead += $overheadBytes;
+                    $dbTables[] = [
+                        'name' => $t['name'],
+                        'engine' => $t['engine'],
+                        'rows' => (int)$t['row_count'],
+                        'size_bytes' => $sizeBytes,
+                        'overhead_bytes' => $overheadBytes,
+                    ];
+                }
+                $resTables->free();
+            }
+            $stmtTables->close();
         }
-    } else {
-        $systemInfo = 'System info unavailable (shell_exec disabled)';
     }
 
+    // 7. Recent users
+    $recentUsers = $db->fetchAll(
+        'SELECT id_user, nama, email, level, is_active, date_created, image
+         FROM mst_user
+         ORDER BY id_user DESC
+         LIMIT 5'
+    );
+
+    // 8. Security Health & Environment Checklist (pure PHP)
+    $htaccessFiles = [
+        'connection/.htaccess',
+        'database/.htaccess',
+        'uploads/.htaccess',
+        'core/logo_aplikasi/.htaccess',
+        'core/foto_profile/.htaccess',
+    ];
+    $htaccessProtected = 0;
+    foreach ($htaccessFiles as $hf) {
+        if (is_file(__DIR__ . '/' . $hf)) {
+            $htaccessProtected++;
+        }
+    }
+
+    $diskFree = @disk_free_space(__DIR__);
+    $diskTotal = @disk_total_space(__DIR__);
+
+    $securityChecks = [
+        'csrf' => $csrfIsOn,
+        'rbac' => class_exists('Permission'),
+        'htaccess_ok' => $htaccessProtected,
+        'htaccess_total' => count($htaccessFiles),
+        'session_httponly' => (bool)ini_get('session.cookie_httponly') || true,
+    ];
+
+    $envInfo = [
+        'php_version' => PHP_VERSION,
+        'mysql_version' => $conn->server_info,
+        'upload_max' => ini_get('upload_max_filesize'),
+        'memory_limit' => ini_get('memory_limit'),
+        'disk_free' => $diskFree !== false ? dashFormatBytes($diskFree) : 'N/A',
+        'disk_total' => $diskTotal !== false ? dashFormatBytes($diskTotal) : 'N/A',
+    ];
+} elseif ($conn instanceof mysqli) {
+    $roleId = (int)($_SESSION['role_id'] ?? 0);
+    if ($roleId > 0) {
+        $perm = class_exists('Permission') ? new Permission($conn, $roleId, $_SESSION['level'] ?? null) : null;
+        $addedSlugs = [];
+
+        if ($perm) {
+            // 1. Delegated system modules
+            $sysMods = [
+                ['slug' => 'user', 'label' => 'User Management', 'group' => 'System', 'icon' => 'fa fa-user', 'url' => 'user.php'],
+                ['slug' => 'list_role', 'label' => 'Role Management', 'group' => 'System', 'icon' => 'fa fa-users', 'url' => 'list_role.php'],
+                ['slug' => 'menu_submenu', 'label' => 'Menu Management', 'group' => 'System', 'icon' => 'fa fa-bars', 'url' => 'menu-submenu.php'],
+                ['slug' => 'access_menu', 'label' => 'Access Menu', 'group' => 'System', 'icon' => 'fa fa-lock', 'url' => 'access_menu.php'],
+            ];
+            foreach ($sysMods as $sm) {
+                if ($perm->can($sm['slug'], 'view')) {
+                    $addedSlugs[$sm['slug']] = true;
+                    $userAllowedModules[] = $sm;
+                }
+            }
+
+            // 2. Menus & Submenus granted via role_permissions
+            $resMod = $conn->query(
+                "SELECT um.menu, um.icon, usm.title AS submenu_title
+                 FROM user_menu um
+                 LEFT JOIN user_sub_menu usm ON usm.menu_id = um.id AND usm.is_active = 1
+                 ORDER BY um.menu, usm.title"
+            );
+            if ($resMod) {
+                while ($row = $resMod->fetch_assoc()) {
+                    $label = $row['submenu_title'] ?: $row['menu'];
+                    $slug = normalizeModuleName($label);
+                    if ($slug !== '' && !isset($addedSlugs[$slug]) && $perm->can($slug, 'view')) {
+                        $addedSlugs[$slug] = true;
+                        $userAllowedModules[] = [
+                            'label' => $label,
+                            'group' => $row['submenu_title'] ? $row['menu'] : 'Standalone Menu',
+                            'icon' => $row['icon'] ?: 'fa fa-folder',
+                            'url' => $slug . '.php',
+                        ];
+                    }
+                }
+                $resMod->free();
+            }
+
+            // 3. CRUD Generator modules granted via role_permissions
+            try {
+                $chkCrud = @$conn->query("SHOW TABLES LIKE 'crud_history'");
+                if ($chkCrud instanceof mysqli_result && $chkCrud->num_rows > 0) {
+                    $chkCrud->free();
+                    $resCrud = $conn->query('SELECT file_name, module_title FROM crud_history ORDER BY module_title');
+                    if ($resCrud) {
+                        while ($cm = $resCrud->fetch_assoc()) {
+                            $slug = normalizeModuleName($cm['file_name']);
+                            if ($slug !== '' && !isset($addedSlugs[$slug]) && $perm->can($slug, 'view')) {
+                                $addedSlugs[$slug] = true;
+                                $userAllowedModules[] = [
+                                    'label' => $cm['module_title'],
+                                    'group' => 'CRUD Module',
+                                    'icon' => 'fa fa-table',
+                                    'url' => $slug . '.php',
+                                ];
+                            }
+                        }
+                        $resCrud->free();
+                    }
+                }
+            } catch (Throwable $e) {
+                // Ignore if crud_history does not exist
+            }
+        }
+    }
+}
+
+$pageTitle = 'Dashboard';
+$useChartJs = $isSuperAdmin;
+$extraCss = '<style>
+    .kpi-card {
+        border-radius: 6px;
+        transition: transform 0.15s ease, box-shadow 0.15s ease;
+    }
+    .kpi-card:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+    }
+    .kpi-card .stat-icon {
+        font-size: 36px;
+        opacity: 0.85;
+    }
+    .db-stat-box {
+        background: #f8f9fa;
+        border: 1px solid #e7eaec;
+        border-radius: 6px;
+        padding: 10px 14px;
+        margin-bottom: 12px;
+    }
+    .db-stat-box .label-muted {
+        font-size: 11px;
+        text-transform: uppercase;
+        color: #888;
+        letter-spacing: 0.4px;
+    }
+    .db-stat-box .stat-val {
+        font-size: 18px;
+        font-weight: 700;
+        color: #2f4050;
+    }
+    .quick-action-btn {
+        margin: 0 6px 8px 0;
+    }
+    .security-list li {
+        padding: 8px 0;
+        border-bottom: 1px solid #f1f1f1;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .security-list li:last-child {
+        border-bottom: none;
+    }
+</style>';
+include 'template/head.php';
 ?>
-<!DOCTYPE html>
-<html>
-
-<head>
-
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-
-    <title>INSPINIA | Dashboard</title>
-
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-
-    <!-- Toastr style -->
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-
-    <!-- Gritter -->
-    <link href="assets/js/plugins/gritter/jquery.gritter.css" rel="stylesheet">
-
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <!-- DataTables -->
-    <link href="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.css" rel="stylesheet">
-    <!-- Sweetalert -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11/dist/sweetalert2.min.css">
-    <!-- c3 gauge chart -->
-    <link rel="stylesheet" href="assets/css/plugins/c3/c3.min.css">
-   
-</head>
-<?php include 'connection/connection.php';?>
-<?php include 'helper/utility.php';?>
 <body>
     <div id="wrapper">
-        <!-- sidebar --> 
-            <?php include 'template/sidebar.php'; ?>
-        <!-- end sidebar --> 
+        <?php include 'template/sidebar.php'; ?>
 
-        
-        <div id="page-wrapper" class="gray-bg dashboard-1">
-            <!-- header -->
-             <?php include 'template/header.php'; ?>
-            <!-- end header --> 
-            
-            <!-- body content -->
-            <div class="row  border-bottom white-bg dashboard-header">
-                 
-                <div class="col-lg-10">
-                    <h4><?= $_SESSION['level'];?> Dashboard</h4>
-                    
-                </div>
-                <!-- batasi session level akses anda disini -->
-                <?php if($_SESSION['level'] == 'SuperAdmin'):?>
-                <div class="col-lg-1">
-                    
-                    <button class="btn btn-danger btn-sm" onclick="confirmUninstall('<?= $database_name ?>')" title="Uninstall Application"><i class="fa fa-power-off"></i></button>
-                </div>
-                <div class="col-lg-1">
-                   <h4><p class="small font-bold">
-                     <?php if (checkInternetConnection()) :?>
-                        <span><i class="fa fa-circle text-navy"></i> Online</span>
-                        <?php else :?>
-                        <span><i class="fa fa-circle text-danger"></i> Offline</span>
-                        <?php endif;?>
-                    </p></h4>                   
-                </div> 
-                <hr>
-                        <div>
-                        <div>
-                </div>
-            </div>
-            
+        <div id="page-wrapper" class="gray-bg">
+            <?php include 'template/header.php'; ?>
 
-            
-           
-                
-                <!-- batasi session level akses anda disini -->
+            <!-- Header Bar -->
+            <div class="row border-bottom white-bg dashboard-header">
+                <div class="col-md-7">
+                    <h2 class="no-margins"><?= e($_SESSION['level']) ?> Dashboard</h2>
+                    <small class="text-muted">
+                        Welcome back, <strong><?= e($_SESSION['username']) ?></strong>
+                        <?php if ($isSuperAdmin && !empty($database_name)): ?>
+                            &middot; Database: <code><?= e($database_name) ?></code>
+                        <?php endif; ?>
+                    </small>
+                </div>
+                <?php if ($isSuperAdmin): ?>
+                <div class="col-md-5 text-md-right m-t-sm">
+                    <button type="button" id="csrf-toggle-btn" class="btn btn-sm <?= $csrfIsOn ? 'btn-info' : 'btn-warning' ?>" onclick="toggleCsrfProtection()" title="Toggle Dynamic CSRF Protection">
+                        <i class="fa fa-shield"></i> CSRF: <span id="csrf-status-text"><?= $csrfIsOn ? 'ON' : 'OFF' ?></span>
+                    </button>
+                    <button type="button" class="btn btn-danger btn-sm ml-1" onclick="confirmUninstall()" title="Uninstall Application">
+                        <i class="fa fa-power-off"></i> Uninstall
+                    </button>
+                </div>
+                <?php endif; ?>
             </div>
-            <div class="wrapper wrapper-content">
+
+            <div class="wrapper wrapper-content animated fadeInRight">
+                <?php if ($isSuperAdmin): ?>
+                <!-- Row 1: KPI Summary Cards -->
                 <div class="row">
-                    <div class="col-lg-12">
-                        <div class="row">
-                            <div class="col-md-6">                   
-                                <!--OST Widget code start-->
-                                    <div style="text-align:right;"><div style="min-height:360px;"><div style="width:100%;height:0;padding-bottom:50%;position:relative;">
-                                        <iframe style="border:none;position:absolute;top:0;left:0;width:100%;height:100%;min-height:360px;border:none;overflow:hidden !important;" src="//openspeedtest.com/speedtest">
-
-                                        </iframe>
+                    <div class="col-lg-3 col-md-6">
+                        <a href="user.php" style="color: inherit;">
+                            <div class="widget style1 navy-bg kpi-card">
+                                <div class="row align-items-center">
+                                    <div class="col-4">
+                                        <i class="fa fa-users stat-icon"></i>
                                     </div>
-                                    </div>Provided by <a href="https://openspeedtest.com">OpenSpeedtest.com</a></div>
-                                <!-- OST Widget code end -->
+                                    <div class="col-8 text-right">
+                                        <span>Total Users</span>
+                                        <h2 class="font-bold no-margins"><?= $totalUsers ?></h2>
+                                        <small><?= $activeUsers ?> active<?= $inactiveUsers > 0 ? " &middot; {$inactiveUsers} inactive" : '' ?></small>
+                                    </div>
+                                </div>
                             </div>
-                            <div class="col-md-6">
-                                <div class="widget style1 lazur-bg">
-                                    <div class="row">
-                                        <div class="col-4">
-                                            <i class="fa fa-rss fa-5x"></i>
-                                        </div>
-                                        <div class="col-8 text-right">
-                                            <span> Connected To </span>
-                                            <h2 class="font-bold"><?= json_encode($ssid)?></h2>
-                                        </div>
+                        </a>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <a href="list_role.php" style="color: inherit;">
+                            <div class="widget style1 lazur-bg kpi-card">
+                                <div class="row align-items-center">
+                                    <div class="col-4">
+                                        <i class="fa fa-shield stat-icon"></i>
+                                    </div>
+                                    <div class="col-8 text-right">
+                                        <span>Roles &amp; Rules</span>
+                                        <h2 class="font-bold no-margins"><?= $totalRoles ?></h2>
+                                        <small><?= $totalPermissions ?> permission rules</small>
                                     </div>
                                 </div>
-                                <div class="widget style1 yellow-bg">
-                                    <div class="row">
-                                        <div class="col-4">
-                                            <i class="fa fa-globe fa-5x"></i>
-                                        </div>
-                                        <div class="col-8 text-right">
-                                            <span> Browser Name </span>
-                                            <h2 class="font-bold"><?= $browser_name ?></h2>
-                                        </div>
-                                    </div>
-                                </div>
-                                <div class="ibox">
-                                    <div class="ibox-title" style="background: #2d2d2d; border-color: #444;">
-                                        <h4 style="color: #00ff88;"><i class="fa fa-server"></i> System Resources</h4>
-                                        <div class="ibox-tools">
-                                            <a class="collapse-link" href="">
-                                                <i class="fa fa-chevron-up" style="color: #888;"></i>
-                                            </a>
-                                            <a id="refresh-resources" href="javascript:void(0)" title="Refresh">
-                                                <i class="fa fa-refresh" style="color: #888;"></i>
-                                            </a>
-                                        </div>
-                                    </div>
-                                    <div class="ibox-content" style="background: #1a1a2e; color: #fff;">
-                                        <?php
-                                        // Get RAM info
-                                        $ramTotal = 0;
-                                        $ramUsed = 0;
-                                        $ramPercent = 0;
-                                        
-                                        // Get Storage info
-                                        $diskTotal = @disk_total_space('/');
-                                        $diskFree = @disk_free_space('/');
-                                        if (!$diskTotal) {
-                                            $diskTotal = @disk_total_space('C:');
-                                            $diskFree = @disk_free_space('C:');
-                                        }
-                                        $diskUsed = $diskTotal - $diskFree;
-                                        $diskPercent = $diskTotal > 0 ? round(($diskUsed / $diskTotal) * 100, 1) : 0;
-                                        
-                                        // formatBytes() function already exists in helper/utility.php
-                                        
-                                        // Try to get RAM info
-                                        if (isShellEnabled()) {
-                                            if (strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
-                                                // Windows
-                                                $totalMem = @shell_exec('wmic computersystem get TotalPhysicalMemory /value 2>&1');
-                                                $freeMem = @shell_exec('wmic os get FreePhysicalMemory /value 2>&1');
-                                                
-                                                if (preg_match('/TotalPhysicalMemory=(\d+)/i', $totalMem, $totalMatch)) {
-                                                    $ramTotal = (int)$totalMatch[1];
-                                                }
-                                                if (preg_match('/FreePhysicalMemory=(\d+)/i', $freeMem, $freeMatch)) {
-                                                    $ramFree = (int)$freeMatch[1] * 1024; // KB to Bytes
-                                                    $ramUsed = $ramTotal - $ramFree;
-                                                }
-                                            } else {
-                                                // Linux
-                                                $memInfo = @shell_exec('cat /proc/meminfo 2>/dev/null');
-                                                if (preg_match('/MemTotal:\s+(\d+)/i', $memInfo, $totalMatch)) {
-                                                    $ramTotal = (int)$totalMatch[1] * 1024;
-                                                }
-                                                if (preg_match('/MemAvailable:\s+(\d+)/i', $memInfo, $availMatch)) {
-                                                    $ramUsed = $ramTotal - ((int)$availMatch[1] * 1024);
-                                                }
-                                            }
-                                        }
-                                        
-                                        $ramPercent = $ramTotal > 0 ? round(($ramUsed / $ramTotal) * 100, 1) : 0;
-                                        
-                                        // Color based on usage
-                                        $ramColor = $ramPercent < 50 ? '#4caf50' : ($ramPercent < 80 ? '#ffeb3b' : '#f44336');
-                                        $diskColor = $diskPercent < 50 ? '#4caf50' : ($diskPercent < 80 ? '#ffeb3b' : '#f44336');
-                                        ?>
-                                        
-                                        <style>
-                                            .resource-item {
-                                                margin-bottom: 20px;
-                                            }
-                                            .resource-header {
-                                                display: flex;
-                                                justify-content: space-between;
-                                                margin-bottom: 8px;
-                                                font-family: 'Consolas', monospace;
-                                            }
-                                            .resource-label {
-                                                color: #00d4ff;
-                                                font-weight: bold;
-                                            }
-                                            .resource-value {
-                                                color: #aaa;
-                                                font-size: 12px;
-                                            }
-                                            .htop-progress {
-                                                height: 20px;
-                                                background: #333;
-                                                border-radius: 3px;
-                                                overflow: hidden;
-                                                position: relative;
-                                            }
-                                            .htop-progress-bar {
-                                                height: 100%;
-                                                transition: width 0.5s ease-in-out;
-                                                display: flex;
-                                                align-items: center;
-                                                justify-content: flex-end;
-                                                padding-right: 8px;
-                                                font-size: 11px;
-                                                font-weight: bold;
-                                                color: #000;
-                                            }
-                                            .htop-progress-text {
-                                                position: absolute;
-                                                right: 10px;
-                                                top: 50%;
-                                                transform: translateY(-50%);
-                                                font-size: 11px;
-                                                color: #fff;
-                                            }
-                                            .resource-grid {
-                                                display: grid;
-                                                grid-template-columns: 60px 1fr;
-                                                gap: 10px;
-                                                align-items: center;
-                                            }
-                                            .resource-icon {
-                                                font-size: 28px;
-                                                text-align: center;
-                                            }
-                                        </style>
-                                        
-                                        <!-- RAM Usage -->
-                                        <div class="resource-item">
-                                            <div class="resource-grid">
-                                                <div class="resource-icon" style="color: <?= $ramColor ?>;">
-                                                    <i class="fa fa-microchip"></i>
-                                                </div>
-                                                <div>
-                                                    <div class="resource-header">
-                                                        <span class="resource-label">RAM</span>
-                                                        <span class="resource-value" id="ram-text">
-                                                            <?= formatBytes($ramUsed) ?> / <?= formatBytes($ramTotal) ?>
-                                                        </span>
-                                                    </div>
-                                                    <div class="htop-progress">
-                                                        <div class="htop-progress-bar" id="ram-bar" style="width: <?= $ramPercent ?>%; background: <?= $ramColor ?>;">
-                                                        </div>
-                                                        <span class="htop-progress-text" id="ram-percent"><?= $ramPercent ?>%</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        
-                                        <!-- Storage Usage -->
-                                        <div class="resource-item">
-                                            <div class="resource-grid">
-                                                <div class="resource-icon" style="color: <?= $diskColor ?>;">
-                                                    <i class="fa fa-hdd-o"></i>
-                                                </div>
-                                                <div>
-                                                    <div class="resource-header">
-                                                        <span class="resource-label">STORAGE</span>
-                                                        <span class="resource-value" id="disk-text">
-                                                            <?= formatBytes($diskUsed) ?> / <?= formatBytes($diskTotal) ?>
-                                                        </span>
-                                                    </div>
-                                                    <div class="htop-progress">
-                                                        <div class="htop-progress-bar" id="disk-bar" style="width: <?= $diskPercent ?>%; background: <?= $diskColor ?>;">
-                                                        </div>
-                                                        <span class="htop-progress-text" id="disk-percent"><?= $diskPercent ?>%</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                        
-                                        <!-- CPU Usage -->
-                                        <?php 
-                                        $cpuUsage = 0;
-                                        
-                                        if (isShellEnabled()) {
-                                            if (strtoupper(substr(PHP_OS, 0, 3)) === 'WIN') {
-                                                // Windows - Get CPU Usage via wmic
-                                                $wmicCpu = @shell_exec('wmic cpu get LoadPercentage /value 2>&1');
-                                                if ($wmicCpu && preg_match('/LoadPercentage=(\d+)/i', $wmicCpu, $cpuMatch)) {
-                                                    $cpuUsage = intval($cpuMatch[1]);
-                                                }
-                                            } else {
-                                                // Linux - Get CPU Usage from /proc/stat
-                                                $stat1 = @file_get_contents('/proc/stat');
-                                                usleep(100000); // 100ms delay
-                                                $stat2 = @file_get_contents('/proc/stat');
-                                                
-                                                if ($stat1 && $stat2) {
-                                                    preg_match('/^cpu\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m', $stat1, $m1);
-                                                    preg_match('/^cpu\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m', $stat2, $m2);
-                                                    
-                                                    if ($m1 && $m2) {
-                                                        $idle1 = $m1[4];
-                                                        $idle2 = $m2[4];
-                                                        $total1 = array_sum(array_slice($m1, 1));
-                                                        $total2 = array_sum(array_slice($m2, 1));
-                                                        
-                                                        $idleDiff = $idle2 - $idle1;
-                                                        $totalDiff = $total2 - $total1;
-                                                        
-                                                        if ($totalDiff > 0) {
-                                                            $cpuUsage = round(100 * (1 - ($idleDiff / $totalDiff)), 1);
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        
-                                        // CPU color: Green < 50%, Yellow 50-80%, Red > 80%
-                                        $cpuColor = $cpuUsage < 50 ? '#4caf50' : ($cpuUsage < 80 ? '#ffeb3b' : '#f44336');
-                                        ?>
-                                        <div class="resource-item">
-                                            <div class="resource-grid">
-                                                <div class="resource-icon" style="color: <?= $cpuColor ?>;">
-                                                    <i class="fa fa-tachometer"></i>
-                                                </div>
-                                                <div>
-                                                    <div class="resource-header">
-                                                        <span class="resource-label">CPU USAGE</span>
-                                                        <span class="resource-value" id="cpu-text">
-                                                            <?= $cpuUsage ?>%
-                                                        </span>
-                                                    </div>
-                                                    <div class="htop-progress">
-                                                        <div class="htop-progress-bar" id="cpu-bar" style="width: <?= $cpuUsage ?>%; background: <?= $cpuColor ?>;"></div>
-                                                        <span class="htop-progress-text" id="cpu-percent"><?= $cpuUsage ?>%</span>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                                
                             </div>
-                            <div class="col-md-12">
-                                
-                                <div class="ibox">
-                                    <div class="ibox-title" style="background: #1e1e1e; border-color: #333;">
-                                        <h3 style="color: #0f0;"><i class="fa fa-terminal"></i> System Info</h3>
-                                        <div class="ibox-tools">
-                                            <a class="collapse-link" href="">
-                                                <i class="fa fa-chevron-up" style="color: #888;"></i>
-                                            </a>
-                                        </div>
+                        </a>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <a href="menu-submenu.php" style="color: inherit;">
+                            <div class="widget style1 blue-bg kpi-card">
+                                <div class="row align-items-center">
+                                    <div class="col-4">
+                                        <i class="fa fa-bars stat-icon"></i>
                                     </div>
-                                    <div class="ibox-content" style="background: #1e1e1e; color: #fff; padding: 0;">
-                                        <?php
-                                        // Fetch system info from API (for maintainability)
-                                        $systemInfo = [];
-                                        $apiUrl = 'http://' . $_SERVER['HTTP_HOST'] . dirname($_SERVER['PHP_SELF']) . '/core/api/system_resources.php';
-                                        
-                                        // Use internal include for better performance
-                                        ob_start();
-                                        $originalSession = $_SESSION;
-                                        include __DIR__ . '/core/api/system_resources.php';
-                                        $apiResponse = ob_get_clean();
-                                        $_SESSION = $originalSession;
-                                        
-                                        $apiData = json_decode($apiResponse, true);
-                                        if ($apiData && isset($apiData['system'])) {
-                                            $systemInfo = $apiData['system'];
-                                        }
-                                        
-                                        // Fallback values
-                                        $header = $systemInfo['header'] ?? (($_SESSION['username'] ?? 'user') . '@' . gethostname());
-                                        $os = $systemInfo['os'] ?? PHP_OS;
-                                        $host = $systemInfo['host'] ?? 'N/A';
-                                        $kernel = $systemInfo['kernel'] ?? php_uname('r');
-                                        $motherboard = $systemInfo['motherboard'] ?? 'N/A';
-                                        $uptime = $systemInfo['uptime'] ?? 'N/A';
-                                        $shell = $systemInfo['shell'] ?? 'N/A';
-                                        $resolution = $systemInfo['resolution'] ?? 'N/A';
-                                        $terminal = $systemInfo['terminal'] ?? 'N/A';
-                                        $cpu = $systemInfo['cpu'] ?? 'N/A';
-                                        $gpus = $systemInfo['gpu'] ?? [];
-                                        $memory = $systemInfo['memory']['display'] ?? 'N/A';
-                                        $disk = $systemInfo['disk'] ?? [];
-                                        $diskDisplay = $disk['display'] ?? 'N/A';
-                                        $diskDrive = $disk['drive'] ?? 'Disk';
-                                        ?>
-                                        <style>
-                                            .neofetch-container {
-                                                display: flex;
-                                                flex-wrap: wrap;
-                                                padding: 20px;
-                                                font-family: 'Consolas', 'Monaco', 'Courier New', monospace;
-                                                font-size: 13px;
-                                                line-height: 1.6;
-                                                background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
-                                                border-radius: 0 0 4px 4px;
-                                                min-height: 280px;
-                                                align-items: flex-start;
-                                            }
-                                            .neofetch-logo {
-                                                flex: 0 0 200px;
-                                                padding-right: 25px;
-                                                color: #4fc3f7;
-                                                white-space: pre;
-                                                font-size: 11px;
-                                                line-height: 1.2;
-                                                display: flex;
-                                                align-items: center;
-                                                justify-content: center;
-                                            }
-                                            .neofetch-info {
-                                                flex: 1;
-                                                min-width: 350px;
-                                            }
-                                            .neofetch-header {
-                                                color: #4fc3f7;
-                                                font-weight: bold;
-                                                font-size: 14px;
-                                                margin-bottom: 5px;
-                                            }
-                                            .neofetch-separator {
-                                                color: #666;
-                                                margin-bottom: 10px;
-                                            }
-                                            .neofetch-row {
-                                                display: flex;
-                                                margin-bottom: 2px;
-                                            }
-                                            .neofetch-label {
-                                                color: #4fc3f7;
-                                                font-weight: bold;
-                                                min-width: 130px;
-                                            }
-                                            .neofetch-label::after {
-                                                content: ':';
-                                            }
-                                            .neofetch-value {
-                                                color: #e0e0e0;
-                                                word-break: break-word;
-                                            }
-                                            .neofetch-colors {
-                                                display: flex;
-                                                gap: 0;
-                                                margin-top: 15px;
-                                            }
-                                            .neofetch-color-block {
-                                                width: 30px;
-                                                height: 20px;
-                                            }
-                                            @media (max-width: 768px) {
-                                                .neofetch-container {
-                                                    flex-direction: column;
-                                                    padding: 15px;
-                                                }
-                                                .neofetch-logo {
-                                                    flex: none;
-                                                    padding-right: 0;
-                                                    padding-bottom: 15px;
-                                                    font-size: 9px;
-                                                }
-                                                .neofetch-info {
-                                                    min-width: auto;
-                                                }
-                                                .neofetch-label {
-                                                    min-width: 100px;
-                                                }
-                                            }
-                                        </style>
-                                        <div class="neofetch-container">
-                                            <div class="neofetch-logo">
-                                                <?php
-                                                $osType = strtoupper(substr(PHP_OS, 0, 3));
-                                                if ($osType === 'WIN') {
-                                                    // Windows Logo (Block Style matching screenshot)
-                                                    echo <<<EOT
-<pre style="color: #4fc3f7; margin: 0; line-height: 1.0; font-family: monospace; font-size: 10px;">
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
+                                    <div class="col-8 text-right">
+                                        <span>Menu Structure</span>
+                                        <h2 class="font-bold no-margins"><?= $totalMenus ?></h2>
+                                        <small><?= $totalSubmenus ?> active submenus</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </a>
+                    </div>
+                    <div class="col-lg-3 col-md-6">
+                        <a href="generator_crud.php" style="color: inherit;">
+                            <div class="widget style1 yellow-bg kpi-card">
+                                <div class="row align-items-center">
+                                    <div class="col-4">
+                                        <i class="fa fa-database stat-icon"></i>
+                                    </div>
+                                    <div class="col-8 text-right">
+                                        <span>Tables &amp; CRUD</span>
+                                        <h2 class="font-bold no-margins" id="kpi-total-tables"><?= count($dbTables) ?></h2>
+                                        <small><?= $totalCrudModules ?> generated modules</small>
+                                    </div>
+                                </div>
+                            </div>
+                        </a>
+                    </div>
+                </div>
 
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-lllllllllllll  lllllllllllll
-</pre>
-EOT;
-                                                } else {
-                                                    // Linux/Tux Logo
-                                                     echo <<<EOT
-<pre style="margin: 0; line-height: 1.1; font-family: monospace;">
-   <span style="color: #fce94f">.--.</span>
-  <span style="color: #fce94f">|o_o |</span>
-  <span style="color: #fce94f">|:_/ |</span>
- <span style="color: #fce94f">//   \ \</span>
-<span style="color: #fce94f">(|     |)</span>
-<span style="color: #fce94f">/'\\_   _/`\</span>
-<span style="color: #fce94f">\\___)=(___/</span>
-</pre>
-EOT;
-                                                }
-                                                ?>
-                                            </div>
-                                            <div class="neofetch-info">
-                                                <div class="neofetch-header">
-                                                    <?= htmlspecialchars($header) ?>
-                                                </div>
-                                                <div class="neofetch-separator">
-                                                    ───────────────────────────
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">OS</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($os) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Host</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($host) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Kernel</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($kernel) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Motherboard</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($motherboard) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Uptime</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($uptime) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Shell</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($shell) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Resolution</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($resolution) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Terminal</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($terminal) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">CPU</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($cpu) ?></span>
-                                                </div>
-                                                <?php foreach ($gpus as $gpu): ?>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">GPU</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($gpu) ?></span>
-                                                </div>
+                <!-- Row 2: Chart + Quick Actions & Recent CRUD -->
+                <div class="row">
+                    <div class="col-lg-5">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-pie-chart text-navy"></i> User Distribution by Role</h5>
+                            </div>
+                            <div class="ibox-content">
+                                <?php if (!empty($roleChartLabels)): ?>
+                                    <div style="position: relative; height: 240px;">
+                                        <canvas id="roleDistributionChart"></canvas>
+                                    </div>
+                                <?php else: ?>
+                                    <p class="text-muted text-center m-t-lg m-b-lg">No role data available.</p>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="col-lg-7">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-bolt text-warning"></i> Quick Actions &amp; Recent CRUD Modules</h5>
+                            </div>
+                            <div class="ibox-content">
+                                <div class="m-b-md">
+                                    <a href="user.php" class="btn btn-primary btn-sm quick-action-btn"><i class="fa fa-user-plus"></i> Manage Users</a>
+                                    <a href="role_permissions.php" class="btn btn-info btn-sm quick-action-btn"><i class="fa fa-lock"></i> Role Permissions</a>
+                                    <a href="generator_table_create.php" class="btn btn-success btn-sm quick-action-btn"><i class="fa fa-plus-square"></i> Create Table</a>
+                                    <a href="generator_crud.php" class="btn btn-warning btn-sm quick-action-btn"><i class="fa fa-code"></i> Generate CRUD</a>
+                                    <a href="migrate_crud_history.php" class="btn btn-white btn-sm quick-action-btn"><i class="fa fa-wrench"></i> Run Migration</a>
+                                </div>
+
+                                <h5 class="m-b-sm">Recent Generated Modules</h5>
+                                <?php if (!empty($recentCrud)): ?>
+                                    <div class="table-responsive">
+                                        <table class="table table-sm table-striped m-b-none">
+                                            <thead>
+                                                <tr>
+                                                    <th>Module</th>
+                                                    <th>Table</th>
+                                                    <th>Created</th>
+                                                    <th class="text-right">Action</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                <?php foreach ($recentCrud as $cm): ?>
+                                                <tr>
+                                                    <td><strong><?= e($cm['module_title']) ?></strong></td>
+                                                    <td><code><?= e($cm['table_name']) ?></code></td>
+                                                    <td><small class="text-muted"><?= e(date('d M Y H:i', strtotime($cm['created_at']))) ?></small></td>
+                                                    <td class="text-right">
+                                                        <a href="<?= e($cm['file_name']) ?>.php" class="btn btn-xs btn-primary"><i class="fa fa-external-link"></i> Open</a>
+                                                    </td>
+                                                </tr>
                                                 <?php endforeach; ?>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label">Memory</span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($memory) ?></span>
-                                                </div>
-                                                <div class="neofetch-row">
-                                                    <span class="neofetch-label"><?= htmlspecialchars($diskDrive) ?></span>
-                                                    <span class="neofetch-value"><?= htmlspecialchars($diskDisplay) ?></span>
-                                                </div>
-                                                <div class="neofetch-colors">
-                                                    <div class="neofetch-color-block" style="background: #1e1e1e;"></div>
-                                                    <div class="neofetch-color-block" style="background: #f44336;"></div>
-                                                    <div class="neofetch-color-block" style="background: #4caf50;"></div>
-                                                    <div class="neofetch-color-block" style="background: #ffeb3b;"></div>
-                                                    <div class="neofetch-color-block" style="background: #2196f3;"></div>
-                                                    <div class="neofetch-color-block" style="background: #9c27b0;"></div>
-                                                    <div class="neofetch-color-block" style="background: #00bcd4;"></div>
-                                                    <div class="neofetch-color-block" style="background: #ffffff;"></div>
-                                                </div>
-                                            </div>
-                                        </div>
+                                            </tbody>
+                                        </table>
                                     </div>
-                                </div>
+                                <?php else: ?>
+                                    <div class="alert alert-light m-b-none text-muted">
+                                        <i class="fa fa-info-circle"></i> Belum ada modul CRUD yang di-generate. Klik <strong>Generate CRUD</strong> untuk mulai membuat modul.
+                                    </div>
+                                <?php endif; ?>
                             </div>
-                                
                         </div>
                     </div>
                 </div>
+
+                <!-- Row 3: Database Storage & Optimizer + Security Health -->
+                <div class="row">
+                    <div class="col-lg-8">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-database text-navy"></i> Database Storage &amp; Optimizer</h5>
+                                <div class="ibox-tools">
+                                    <button type="button" class="btn btn-primary btn-xs db-action-btn" onclick="runDbAction('optimize_all')">
+                                        <i class="fa fa-magic"></i> Optimize All
+                                    </button>
+                                    <button type="button" class="btn btn-info btn-xs db-action-btn" onclick="runDbAction('analyze_all')">
+                                        <i class="fa fa-bar-chart"></i> Analyze All
+                                    </button>
+                                    <button type="button" class="btn btn-white btn-xs db-action-btn" onclick="runDbAction('check_all')">
+                                        <i class="fa fa-check-circle"></i> Check Integrity
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="ibox-content">
+                                <div class="row">
+                                    <div class="col-sm-4">
+                                        <div class="db-stat-box">
+                                            <div class="label-muted">Total Tables</div>
+                                            <div class="stat-val" id="db-total-tables"><?= count($dbTables) ?></div>
+                                        </div>
+                                    </div>
+                                    <div class="col-sm-4">
+                                        <div class="db-stat-box">
+                                            <div class="label-muted">Total DB Size</div>
+                                            <div class="stat-val" id="db-total-size"><?= e(dashFormatBytes($totalDbSize)) ?></div>
+                                        </div>
+                                    </div>
+                                    <div class="col-sm-4">
+                                        <div class="db-stat-box">
+                                            <div class="label-muted">Total Overhead</div>
+                                            <div class="stat-val <?= $totalDbOverhead > 0 ? 'text-warning' : 'text-navy' ?>" id="db-total-overhead"><?= e(dashFormatBytes($totalDbOverhead)) ?></div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-bordered table-hover m-b-none" id="dbTablesOverview">
+                                        <thead>
+                                            <tr>
+                                                <th>Table Name</th>
+                                                <th>Engine</th>
+                                                <th class="text-right">Rows</th>
+                                                <th class="text-right">Size</th>
+                                                <th class="text-right">Overhead</th>
+                                                <th class="text-center" width="130">Action</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="db-tables-body">
+                                            <?php if (!empty($dbTables)): ?>
+                                                <?php foreach ($dbTables as $t): ?>
+                                                <tr>
+                                                    <td>
+                                                        <a href="generator_table_structure.php?table=<?= urlencode($t['name']) ?>">
+                                                            <code><?= e($t['name']) ?></code>
+                                                        </a>
+                                                    </td>
+                                                    <td><span class="badge badge-light"><?= e($t['engine']) ?></span></td>
+                                                    <td class="text-right"><?= number_format($t['rows']) ?></td>
+                                                    <td class="text-right"><?= e(dashFormatBytes($t['size_bytes'])) ?></td>
+                                                    <td class="text-right">
+                                                        <?php if ($t['overhead_bytes'] > 0): ?>
+                                                            <span class="badge badge-warning"><?= e(dashFormatBytes($t['overhead_bytes'])) ?></span>
+                                                        <?php else: ?>
+                                                            <span class="text-muted">0 B</span>
+                                                        <?php endif; ?>
+                                                    </td>
+                                                    <td class="text-center">
+                                                        <button type="button" class="btn btn-xs btn-primary db-action-btn" data-table="<?= e($t['name']) ?>" onclick="runDbAction('optimize_table', this.getAttribute('data-table'))">
+                                                            <i class="fa fa-magic"></i> Optimize
+                                                        </button>
+                                                    </td>
+                                                </tr>
+                                                <?php endforeach; ?>
+                                            <?php else: ?>
+                                                <tr>
+                                                    <td colspan="6" class="text-center text-muted">No tables found in database.</td>
+                                                </tr>
+                                            <?php endif; ?>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <small class="text-muted d-block m-t-sm">
+                                    <i class="fa fa-info-circle"></i>
+                                    <strong>Optimize</strong> merapikan fragmentasi ruang kosong (overhead), <strong>Analyze</strong> memperbarui statistik indeks query planner, dan <strong>Check</strong> memverifikasi integritas tabel.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="col-lg-4">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-shield text-navy"></i> Security Health &amp; Environment</h5>
+                            </div>
+                            <div class="ibox-content">
+                                <ul class="list-unstyled security-list m-b-md">
+                                    <li>
+                                        <span>CSRF Protection</span>
+                                        <span id="health-csrf-badge" class="badge <?= $securityChecks['csrf'] ? 'badge-primary' : 'badge-warning' ?>">
+                                            <?= $securityChecks['csrf'] ? 'ON' : 'OFF' ?>
+                                        </span>
+                                    </li>
+                                    <li>
+                                        <span>RBAC Permission Engine</span>
+                                        <span class="badge <?= $securityChecks['rbac'] ? 'badge-primary' : 'badge-danger' ?>">
+                                            <?= $securityChecks['rbac'] ? 'Default-Deny' : 'Missing' ?>
+                                        </span>
+                                    </li>
+                                    <li>
+                                        <span>Directory .htaccess</span>
+                                        <span class="badge <?= $securityChecks['htaccess_ok'] === $securityChecks['htaccess_total'] ? 'badge-primary' : 'badge-warning' ?>">
+                                            <?= $securityChecks['htaccess_ok'] ?>/<?= $securityChecks['htaccess_total'] ?> Protected
+                                        </span>
+                                    </li>
+                                    <li>
+                                        <span>PHP Version</span>
+                                        <span class="badge badge-info"><?= e($envInfo['php_version']) ?></span>
+                                    </li>
+                                    <li>
+                                        <span>MySQL / MariaDB</span>
+                                        <span class="badge badge-info"><?= e($envInfo['mysql_version']) ?></span>
+                                    </li>
+                                    <li>
+                                        <span>Upload / Memory Limit</span>
+                                        <span class="text-muted"><small><?= e($envInfo['upload_max']) ?> / <?= e($envInfo['memory_limit']) ?></small></span>
+                                    </li>
+                                    <li>
+                                        <span>Disk Space (Free)</span>
+                                        <span class="text-muted"><small><?= e($envInfo['disk_free']) ?> / <?= e($envInfo['disk_total']) ?></small></span>
+                                    </li>
+                                </ul>
+                                <a href="profile.php" class="btn btn-white btn-block btn-sm"><i class="fa fa-key"></i> Manage Account Security</a>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Row 4: Recent Users -->
+                <div class="row">
+                    <div class="col-lg-12">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-user text-navy"></i> Recent Users</h5>
+                                <div class="ibox-tools">
+                                    <a href="user.php" class="btn btn-xs btn-white">View All Users</a>
+                                </div>
+                            </div>
+                            <div class="ibox-content">
+                                <div class="table-responsive">
+                                    <table class="table table-striped table-hover m-b-none">
+                                        <thead>
+                                            <tr>
+                                                <th width="60">Avatar</th>
+                                                <th>Name</th>
+                                                <th>Email</th>
+                                                <th>Role</th>
+                                                <th>Status</th>
+                                                <th>Created</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            <?php foreach ($recentUsers as $ru): ?>
+                                            <tr>
+                                                <td><img src="core/<?= e($ru['image']) ?>" alt="avatar" class="rounded-circle" width="34" height="34"></td>
+                                                <td><strong><?= e($ru['nama']) ?></strong></td>
+                                                <td><?= e($ru['email']) ?></td>
+                                                <td><span class="badge badge-info"><?= e($ru['level']) ?></span></td>
+                                                <td>
+                                                    <?php if ((int)$ru['is_active'] === 1): ?>
+                                                        <span class="badge badge-primary">Active</span>
+                                                    <?php else: ?>
+                                                        <span class="badge badge-danger">Inactive</span>
+                                                    <?php endif; ?>
+                                                </td>
+                                                <td><small class="text-muted"><?= e($ru['date_created']) ?></small></td>
+                                            </tr>
+                                            <?php endforeach; ?>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <?php else: ?>
+                <!-- Non-SuperAdmin Dashboard -->
+                <div class="row">
+                    <div class="col-lg-5">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-user text-navy"></i> Account Summary</h5>
+                            </div>
+                            <div class="ibox-content">
+                                <p><strong>Name:</strong> <?= e($_SESSION['username']) ?></p>
+                                <p><strong>Email:</strong> <?= e($_SESSION['email'] ?? '-') ?></p>
+                                <p><strong>Role:</strong> <span class="badge badge-info"><?= e($_SESSION['level']) ?></span></p>
+                                <a href="profile.php" class="btn btn-primary btn-sm"><i class="fa fa-edit"></i> Edit Profile &amp; Password</a>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="col-lg-7">
+                        <div class="ibox">
+                            <div class="ibox-title">
+                                <h5><i class="fa fa-th-large text-navy"></i> Your Accessible Modules</h5>
+                            </div>
+                            <div class="ibox-content">
+                                <?php if (!empty($userAllowedModules)): ?>
+                                    <div class="row">
+                                        <?php foreach ($userAllowedModules as $mod): ?>
+                                        <div class="col-sm-6 m-b-sm">
+                                            <a href="<?= e($mod['url']) ?>" class="btn btn-white btn-block text-left">
+                                                <i class="<?= e($mod['icon']) ?> text-navy"></i>
+                                                <strong><?= e($mod['label']) ?></strong>
+                                                <small class="text-muted d-block"><?= e($mod['group']) ?></small>
+                                            </a>
+                                        </div>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php else: ?>
+                                    <p class="text-muted m-b-none">No modules assigned to your role yet. Please contact the administrator.</p>
+                                <?php endif; ?>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <?php endif; ?>
             </div>
-        <?php endif;?>
-            <!-- end body content -->
-            <!-- footer -->
-                <?php include 'template/footer.php'; ?>
-            <!-- end footer -->
-        </div> 
-        
-        
-        
-        
+
+            <?php include 'template/footer.php'; ?>
+        </div>
     </div>
 
-    <!-- Mainly scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="assets/js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
+    <?php include 'template/scripts.php'; ?>
 
-    <!-- Flot -->
-    <script src="assets/js/plugins/flot/jquery.flot.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.tooltip.min.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.spline.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.resize.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.pie.js"></script>
-
-    <!-- Peity -->
-    <script src="assets/js/plugins/peity/jquery.peity.min.js"></script>
-    <script src="assets/js/demo/peity-demo.js"></script>
-
-    <!-- Custom and plugin javascript -->
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-
-    <!-- jQuery UI -->
-    <script src="assets/js/plugins/jquery-ui/jquery-ui.min.js"></script>
-
-    <!-- GITTER -->
-    <script src="assets/js/plugins/gritter/jquery.gritter.min.js"></script>
-
-    <!-- Sparkline -->
-    <script src="assets/js/plugins/sparkline/jquery.sparkline.min.js"></script>
-
-    <!-- Sparkline demo data  -->
-    <script src="assets/js/demo/sparkline-demo.js"></script>
-
-    <!-- ChartJS-->
-    <script src="assets/js/plugins/chartJs/Chart.min.js"></script>
-
-    <!-- Toastr -->
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <!-- DataTables -->
-    <script src="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.js"></script>
-    <!-- sweetalert2 -->
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
-    
+    <?php if ($isSuperAdmin): ?>
     <script>
-        function confirmUninstall(database) {
+        function escapeHtmlDash(str) {
+            return String(str).replace(/[&<>"']/g, function (m) {
+                return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[m];
+            });
+        }
+
+        function formatBytesJs(bytes) {
+            var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+            var val = Math.max(0, Number(bytes) || 0);
+            if (val === 0) return '0 B';
+            var pow = Math.min(Math.floor(Math.log(val) / Math.log(1024)), units.length - 1);
+            return (val / Math.pow(1024, pow)).toFixed(2) + ' ' + units[pow];
+        }
+
+        function toggleCsrfProtection() {
+            var nextState = window.CSRF_ENABLED ? 0 : 1;
+            var label = nextState ? 'ON (Recommended)' : 'OFF';
+            Swal.fire({
+                title: 'Change CSRF Protection?',
+                text: 'Switch CSRF Protection to ' + label + '?',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonText: 'Yes, update',
+                cancelButtonText: 'Cancel'
+            }).then(function (result) {
+                if (!result.isConfirmed) return;
+                $.ajax({
+                    url: 'core/toggle_csrf.php',
+                    type: 'POST',
+                    dataType: 'json',
+                    data: { enabled: nextState },
+                    success: function (res) {
+                        if (res.status === 'success') {
+                            window.CSRF_ENABLED = !!res.csrf_enabled;
+                            window.CSRF_TOKEN = res.csrf_token || '';
+                            $('#csrf-toggle-btn')
+                                .toggleClass('btn-info', window.CSRF_ENABLED)
+                                .toggleClass('btn-warning', !window.CSRF_ENABLED);
+                            $('#csrf-status-text').text(window.CSRF_ENABLED ? 'ON' : 'OFF');
+                            $('#health-csrf-badge')
+                                .toggleClass('badge-primary', window.CSRF_ENABLED)
+                                .toggleClass('badge-warning', !window.CSRF_ENABLED)
+                                .text(window.CSRF_ENABLED ? 'ON' : 'OFF');
+                            toastr.success(res.message);
+                        } else {
+                            toastr.error(res.message || 'Failed to update CSRF setting.');
+                        }
+                    },
+                    error: function (xhr) {
+                        var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Failed to update CSRF setting.';
+                        toastr.error(msg);
+                    }
+                });
+            });
+        }
+
+        function confirmUninstall() {
             Swal.fire({
                 title: 'Are you sure?',
-                text: 'This action will uninstall the application!',
+                text: 'This action will uninstall the application and drop the database!',
                 icon: 'warning',
                 showCancelButton: true,
                 confirmButtonColor: '#d33',
                 cancelButtonColor: '#3085d6',
                 confirmButtonText: 'Yes, uninstall it!'
-            }).then((result) => {
+            }).then(function (result) {
                 if (result.isConfirmed) {
-                    // If user clicks "Yes," proceed with AJAX request to uninstall
                     $.ajax({
-                        url: 'core/uninstall/uninstall.php', // Sesuaikan dengan path yang benar
+                        url: 'core/uninstall/uninstall.php',
                         type: 'POST',
-                        data: { database: database },
-                        success: function(response) {
-                            // Handle success
-                            // Swal.fire('Uninstalled!', 'Application has been uninstalled.', 'success');
-                            // Optionally, you can redirect to another page here
-                            window.location.href = 'core/logout.php';
+                        dataType: 'json',
+                        data: {},
+                        success: function (response) {
+                            Swal.fire('Uninstalled', response.message || 'Application uninstalled.', response.status === 'success' ? 'success' : 'warning')
+                                .then(function () {
+                                    window.location.href = 'index.php';
+                                });
                         },
-                        error: function(xhr, status, error) {
-                            // Handle error
-                            Swal.fire('Error!', 'Failed to uninstall application.', 'error');
-                            console.error(xhr.responseText);
+                        error: function (xhr) {
+                            var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Failed to uninstall application.';
+                            Swal.fire('Error!', msg, 'error');
                         }
                     });
                 }
             });
         }
-    </script>
-    <script>
-        // Real-time System Resources Update
-        document.addEventListener("DOMContentLoaded", function () {
-            var refreshBtn = document.getElementById('refresh-resources');
-            var isUpdating = false;
-            var updateInterval = 5000; // 5 seconds
-            
-            // Function to update resources via AJAX
-            function updateResources() {
-                if (isUpdating) return;
-                isUpdating = true;
-                
-                // Add spinning animation to refresh button
-                if (refreshBtn) {
-                    refreshBtn.querySelector('i').classList.add('fa-spin');
+
+        function renderDbTables(tables) {
+            var tbody = $('#db-tables-body');
+            if (!Array.isArray(tables) || tables.length === 0) {
+                tbody.html('<tr><td colspan="6" class="text-center text-muted">No tables found in database.</td></tr>');
+                return;
+            }
+            var html = '';
+            tables.forEach(function (t) {
+                var safeName = escapeHtmlDash(t.name);
+                var safeUrl = 'generator_table_structure.php?table=' + encodeURIComponent(t.name);
+                var overheadHtml = Number(t.overhead_bytes) > 0
+                    ? '<span class="badge badge-warning">' + formatBytesJs(t.overhead_bytes) + '</span>'
+                    : '<span class="text-muted">0 B</span>';
+                html += '<tr>' +
+                    '<td><a href="' + safeUrl + '"><code>' + safeName + '</code></a></td>' +
+                    '<td><span class="badge badge-light">' + escapeHtmlDash(t.engine) + '</span></td>' +
+                    '<td class="text-right">' + Number(t.rows).toLocaleString() + '</td>' +
+                    '<td class="text-right">' + formatBytesJs(t.size_bytes) + '</td>' +
+                    '<td class="text-right">' + overheadHtml + '</td>' +
+                    '<td class="text-center">' +
+                        '<button type="button" class="btn btn-xs btn-primary db-action-btn" data-table="' + safeName + '" onclick="runDbAction(\'optimize_table\', this.getAttribute(\'data-table\'))">' +
+                            '<i class="fa fa-magic"></i> Optimize' +
+                        '</button>' +
+                    '</td>' +
+                '</tr>';
+            });
+            tbody.html(html);
+        }
+
+        function runDbAction(action, tableName) {
+            var titles = {
+                optimize_all: 'Optimize All Tables?',
+                optimize_table: 'Optimize Table "' + (tableName || '') + '"?',
+                analyze_all: 'Analyze All Tables?',
+                check_all: 'Check Database Integrity?'
+            };
+            var texts = {
+                optimize_all: 'Runs OPTIMIZE TABLE & ANALYZE TABLE on every table in the database.',
+                optimize_table: 'Reclaims unused space and refreshes index statistics for this table.',
+                analyze_all: 'Updates index cardinality statistics for better query performance.',
+                check_all: 'Verifies table structure integrity for all tables.'
+            };
+
+            Swal.fire({
+                title: titles[action] || 'Run Database Action?',
+                text: texts[action] || '',
+                icon: 'question',
+                showCancelButton: true,
+                confirmButtonText: 'Yes, run now',
+                cancelButtonText: 'Cancel'
+            }).then(function (result) {
+                if (!result.isConfirmed) return;
+
+                $('.db-action-btn').prop('disabled', true);
+                Swal.fire({
+                    title: 'Processing...',
+                    text: 'Running database maintenance, please wait.',
+                    allowOutsideClick: false,
+                    didOpen: function () { Swal.showLoading(); }
+                });
+
+                var payload = { action: action };
+                if (tableName) {
+                    payload.table = tableName;
                 }
-                
+
                 $.ajax({
-                    url: 'core/api/system_resources.php',
-                    type: 'GET',
+                    url: 'core/database/optimize_db.php',
+                    type: 'POST',
                     dataType: 'json',
-                    timeout: 10000,
-                    success: function(data) {
-                        if (data.success) {
-                            // Update RAM
-                            $('#ram-bar').css({
-                                'width': data.ram.percent + '%',
-                                'background': data.ram.color
+                    data: payload,
+                    success: function (res) {
+                        if (res.tables) {
+                            renderDbTables(res.tables);
+                        }
+                        if (res.summary) {
+                            var totalTables = Array.isArray(res.tables) ? res.tables.length : 0;
+                            $('#db-total-tables').text(totalTables);
+                            $('#kpi-total-tables').text(totalTables);
+                            $('#db-total-size').text(formatBytesJs(res.summary.total_size_after));
+                            $('#db-total-overhead')
+                                .text(formatBytesJs(res.summary.overhead_after))
+                                .toggleClass('text-warning', res.summary.overhead_after > 0)
+                                .toggleClass('text-navy', res.summary.overhead_after === 0);
+
+                            var html = '<div style="text-align:left; font-size:13px;">' +
+                                '<p>' + escapeHtmlDash(res.message) + '</p>' +
+                                '<ul style="padding-left:18px; margin-bottom:0;">' +
+                                    '<li><strong>Tables processed:</strong> ' + res.summary.tables_processed + '</li>' +
+                                    '<li><strong>Size:</strong> ' + formatBytesJs(res.summary.total_size_before) + ' &rarr; ' + formatBytesJs(res.summary.total_size_after) + '</li>' +
+                                    '<li><strong>Overhead reclaimed:</strong> ' + formatBytesJs(res.summary.reclaimed_bytes) + '</li>' +
+                                    '<li><strong>Duration:</strong> ' + res.summary.duration_ms + ' ms</li>' +
+                                '</ul></div>';
+
+                            Swal.fire({
+                                title: res.status === 'success' ? 'Done!' : 'Completed with Warnings',
+                                html: html,
+                                icon: res.status === 'success' ? 'success' : 'warning'
                             });
-                            $('#ram-percent').text(data.ram.percent + '%');
-                            $('#ram-text').text(data.ram.usedFormatted + ' / ' + data.ram.totalFormatted);
-                            $('.resource-icon').eq(0).css('color', data.ram.color);
-                            
-                            // Update Disk
-                            $('#disk-bar').css({
-                                'width': data.disk.percent + '%',
-                                'background': data.disk.color
-                            });
-                            $('#disk-percent').text(data.disk.percent + '%');
-                            $('#disk-text').text(data.disk.usedFormatted + ' / ' + data.disk.totalFormatted);
-                            $('.resource-icon').eq(1).css('color', data.disk.color);
-                            
-                            // Update PHP Memory
-                            $('#php-bar').css({
-                                'width': data.php.percent + '%',
-                                'background': data.php.color
-                            });
-                            $('#php-percent').text(data.php.percent + '%');
-                            $('#php-text').text(data.php.usedFormatted + ' / ' + data.php.limit);
-                            $('.resource-icon').eq(2).css('color', data.php.color);
+                        } else {
+                            Swal.fire('Done!', res.message || 'Operation completed.', 'success');
                         }
                     },
-                    error: function(xhr, status, error) {
-                        console.log('Failed to fetch system resources:', error);
+                    error: function (xhr) {
+                        var msg = (xhr.responseJSON && xhr.responseJSON.message) ? xhr.responseJSON.message : 'Database maintenance failed.';
+                        Swal.fire('Error!', msg, 'error');
                     },
-                    complete: function() {
-                        isUpdating = false;
-                        // Remove spinning animation
-                        if (refreshBtn) {
-                            refreshBtn.querySelector('i').classList.remove('fa-spin');
-                        }
+                    complete: function () {
+                        $('.db-action-btn').prop('disabled', false);
                     }
                 });
-            }
-            
-            // Manual refresh button
-            if (refreshBtn) {
-                refreshBtn.addEventListener('click', function(e) {
-                    e.preventDefault();
-                    updateResources();
-                });
-            }
-            
-            // Auto-update every 5 seconds
-            setInterval(updateResources, updateInterval);
-            
-            // Initial update after 2 seconds
-            setTimeout(updateResources, 2000);
-        });
+            });
+        }
+
+        // Chart.js v2.1.6 Doughnut: User Distribution by Role
+        <?php if (!empty($roleChartLabels)): ?>
+        (function () {
+            var canvas = document.getElementById('roleDistributionChart');
+            if (!canvas || typeof Chart === 'undefined') return;
+            var palette = ['#1ab394', '#23c6c8', '#1c84c6', '#f8ac59', '#ed5565', '#6f42c1', '#676a6c'];
+            var labels = <?= json_encode($roleChartLabels) ?>;
+            var counts = <?= json_encode($roleChartCounts) ?>;
+            var colors = labels.map(function (_, i) { return palette[i % palette.length]; });
+
+            new Chart(canvas.getContext('2d'), {
+                type: 'doughnut',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        data: counts,
+                        backgroundColor: colors,
+                        borderWidth: 2
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    legend: {
+                        position: 'bottom'
+                    }
+                }
+            });
+        })();
+        <?php endif; ?>
     </script>
-      
-
-    
-
+    <?php endif; ?>
 </body>
 </html>

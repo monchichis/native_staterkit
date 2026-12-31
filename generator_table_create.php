@@ -1,41 +1,13 @@
 <?php
-session_start();
-include('connection/connection.php');
+include_once('connection/connection.php');
 
 // Security Check
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    $_SESSION['notification'] = "Unauthorized access.";
-    $_SESSION['notification_type'] = "error";
-    header("Location: index.php");
-    exit();
-}
-
-// Check Notification
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = { closeButton: true, progressBar: true, timeOut: 4000 };
-                toastr.$notificationType('$notification');
-            }, 1000);
-          </script>";
-}
+requireSuperAdmin('dashboard.php');
 ?>
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Table Generator | Native Starterkit</title>
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-</head>
+<?php
+$pageTitle = 'Create Table';
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <?php include 'template/sidebar.php'; ?>
@@ -64,6 +36,7 @@ if (isset($_SESSION['notification'])) {
                             </div>
                             <div class="ibox-content">
                                 <form action="core/generator/create_table.php" method="POST">
+                                    <?= csrfField($conn) ?>
                                     <div class="form-group row">
                                         <label class="col-lg-2 col-form-label">Table Name</label>
                                         <div class="col-lg-10">
@@ -114,15 +87,7 @@ if (isset($_SESSION['notification'])) {
         </div>
     </div>
 
-    <!-- Scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="assets/js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
+    <?php include 'template/scripts.php'; ?>
 
     <script>
         let rowCount = 0;

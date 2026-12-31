@@ -1,71 +1,124 @@
 <?php
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    // Basic Sanitation
-    $databaseName = preg_replace('/[^a-zA-Z0-9_]/', '', $_POST["database_name"]);
+require_once __DIR__ . '/Security.php';
+startSecureSession();
 
-    if (empty($databaseName)) {
-        die("Invalid database name.");
+// Block overwriting configuration once the application is already installed
+$existingConfig = __DIR__ . '/../connection/connection.php';
+if (is_file($existingConfig)) {
+    include_once $existingConfig;
+    if (isset($conn) && isAppInstalled($conn)) {
+        $_SESSION['notification'] = 'Application is already installed. Configuration cannot be overwritten.';
+        $_SESSION['notification_type'] = 'error';
+        header('Location: ../index.php');
+        exit();
     }
+}
 
-    $host = 'localhost';
-    $username = 'root';
-    $password = ''; // Default for local dev (Laragon/XAMPP)
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../index.php');
+    exit();
+}
 
-    // 1. Create Database using MySQLi
-    try {
-        $conn = new mysqli($host, $username, $password);
-        if ($conn->connect_error) {
-            die("Connection failed: " . $conn->connect_error);
-        }
+$dbHost = trim($_POST['db_host'] ?? 'localhost');
+$dbHost = preg_replace('/[^a-zA-Z0-9.\-:]/', '', $dbHost);
+if ($dbHost === '') {
+    $dbHost = 'localhost';
+}
 
-        // Create database safely
-        $sql = "CREATE DATABASE IF NOT EXISTS `$databaseName`";
-        if ($conn->query($sql) === TRUE) {
-            // Success
-        } else {
-            die("Error creating database: " . $conn->error);
-        }
-        $conn->close();
-    } catch (Exception $e) {
-        die("Connection to MySQL server failed: " . $e->getMessage());
+$dbUser = trim($_POST['db_user'] ?? 'root');
+$dbPass = (string)($_POST['db_pass'] ?? '');
+$databaseName = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($_POST['database_name'] ?? ''));
+$csrfEnabled = !(isset($_POST['csrf_enabled']) && $_POST['csrf_enabled'] === '0');
+
+if ($databaseName === '') {
+    $_SESSION['notification'] = 'Invalid database name. Use letters, numbers, and underscores only.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+// Parse optional host:port
+$connectHost = $dbHost;
+$connectPort = 3306;
+if (strpos($dbHost, ':') !== false && substr_count($dbHost, ':') === 1) {
+    list($h, $p) = explode(':', $dbHost, 2);
+    if ($h !== '' && ctype_digit($p)) {
+        $connectHost = $h;
+        $connectPort = (int)$p;
     }
+}
 
-    // 2. Content for connection.php (The Refactored Version)
-    $content = "<?php
+// 1. Create Database using MySQLi
+try {
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+    $tmpConn = new mysqli($connectHost, $dbUser, $dbPass, '', $connectPort);
+    $tmpConn->set_charset('utf8mb4');
+    $tmpConn->query("CREATE DATABASE IF NOT EXISTS `{$databaseName}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+    $tmpConn->close();
+} catch (Throwable $e) {
+    error_log('Installer DB Creation Error: ' . $e->getMessage());
+    $_SESSION['notification'] = 'Connection to MySQL server failed. Please check host, username, and password.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../index.php');
+    exit();
+}
+
+// 2. Build safe connection.php using var_export to prevent code injection
+$exportHost = var_export($dbHost, true);
+$exportUser = var_export($dbUser, true);
+$exportPass = var_export($dbPass, true);
+$exportDb = var_export($databaseName, true);
+$exportCsrf = $csrfEnabled ? 'true' : 'false';
+
+$content = <<<PHP
+<?php
 // Ensure this file is only included once
 if (!defined('CONNECTION_LOADED')) {
     define('CONNECTION_LOADED', true);
 
-    // Identify path to Database.php
-    \$dbClassPath = __DIR__ . '/../core/Database.php';
-    
-    if (file_exists(\$dbClassPath)) {
-        include_once \$dbClassPath;
-    } else {
-        // Fallback or error if core file missing
-        die('Core Database class missing.');
+    if (!defined('CSRF_ENABLED')) {
+        define('CSRF_ENABLED', {$exportCsrf});
     }
 
-    // Configuration
-    \$host = 'localhost';
-    \$username = '$username';
-    \$password = '$password';
-    \$database_name = '$databaseName';
+    // Load core classes and security helpers
+    \$coreDir = __DIR__ . '/../core';
+    foreach (['Database.php', 'Permission.php', 'Security.php'] as \$coreFile) {
+        \$corePath = \$coreDir . '/' . \$coreFile;
+        if (file_exists(\$corePath)) {
+            include_once \$corePath;
+        } else {
+            die('Core file missing: ' . \$coreFile);
+        }
+    }
+
+    // Start hardened session
+    startSecureSession();
+
+    // Database Configuration
+    \$host = {$exportHost};
+    \$username = {$exportUser};
+    \$password = {$exportPass};
+    \$database_name = {$exportDb};
+
+    \$db = null;
+    \$conn = false;
 
     // Initialize Database Class
     try {
         \$db = new Database(\$host, \$username, \$password, \$database_name);
-        \$conn = \$db->getConnection(); // For backward compatibility
+        \$conn = \$db->getConnection();
     } catch (Exception \$e) {
-         // Handle error gracefully or redirect to setup
+        \$db = null;
+        \$conn = false;
     }
 
     // Helper Functions
     if (!function_exists('base_url')) {
         function base_url(\$uri = '') {
-            \$protocol = isset(\$_SERVER['HTTPS']) && \$_SERVER['HTTPS'] === 'on' ? 'https://' : 'http://';
-            \$host = \$_SERVER['HTTP_HOST'];
-            \$base_path = rtrim(str_replace(basename(\$_SERVER['SCRIPT_NAME']), '', \$_SERVER['SCRIPT_NAME']), '/');
+            \$protocol = (!empty(\$_SERVER['HTTPS']) && \$_SERVER['HTTPS'] === 'on') ? 'https://' : 'http://';
+            \$host = \$_SERVER['HTTP_HOST'] ?? 'localhost';
+            \$scriptDir = dirname(\$_SERVER['SCRIPT_NAME'] ?? '');
+            \$base_path = rtrim(str_replace('\\\\', '/', \$scriptDir), '/');
             \$uri = ltrim(\$uri, '/');
             return \$protocol . \$host . \$base_path . (\$uri ? '/' . \$uri : '');
         }
@@ -73,43 +126,45 @@ if (!defined('CONNECTION_LOADED')) {
 
     if (!function_exists('checkInternetConnection')) {
         function checkInternetConnection(\$url = 'https://www.google.com') {
-             \$timeout = 5; 
-             \$ch = curl_init(\$url);
-             curl_setopt(\$ch, CURLOPT_RETURNTRANSFER, true);
-             curl_setopt(\$ch, CURLOPT_TIMEOUT, \$timeout);
-             \$response = curl_exec(\$ch);
-             \$httpCode = curl_getinfo(\$ch, CURLINFO_HTTP_CODE);
-             curl_close(\$ch);
-             return (\$httpCode >= 200 && \$httpCode < 300);
+            if (!function_exists('curl_init')) {
+                return false;
+            }
+            \$timeout = 2;
+            \$ch = curl_init(\$url);
+            curl_setopt(\$ch, CURLOPT_RETURNTRANSFER, true);
+            curl_setopt(\$ch, CURLOPT_NOBODY, true);
+            curl_setopt(\$ch, CURLOPT_CONNECTTIMEOUT, \$timeout);
+            curl_setopt(\$ch, CURLOPT_TIMEOUT, \$timeout);
+            curl_exec(\$ch);
+            \$httpCode = curl_getinfo(\$ch, CURLINFO_HTTP_CODE);
+            curl_close(\$ch);
+            return (\$httpCode >= 200 && \$httpCode < 400);
         }
     }
 
     if (!function_exists('checkSession')) {
         function checkSession() {
-            if (session_status() == PHP_SESSION_NONE) {
-                session_start();
-            }
-            if (!isset(\$_SESSION['username'])) {
-                header(\"Location: index.php\");
-                exit();
-            }
+            requireLogin('index.php');
         }
     }
 }
-?>";
+PHP;
 
-    // 3. Write connection.php
-    $folderPath = __DIR__ . '/../connection';
-    if (!is_dir($folderPath)) {
-        mkdir($folderPath, 0777, true);
-    }
-
-    $filename = "$folderPath/connection.php";
-    if (file_put_contents($filename, $content) !== false) {
-        header("Location: ../index.php");
-        exit();
-    } else {
-        die("Failed to write connection file.");
-    }
+// 3. Write connection.php
+$folderPath = __DIR__ . '/../connection';
+if (!is_dir($folderPath)) {
+    mkdir($folderPath, 0755, true);
 }
-?>
+
+$filename = $folderPath . '/connection.php';
+if (file_put_contents($filename, $content) !== false) {
+    $_SESSION['notification'] = "Database '{$databaseName}' ready. CSRF Protection set to " . ($csrfEnabled ? 'ON' : 'OFF') . '.';
+    $_SESSION['notification_type'] = 'success';
+    header('Location: ../index.php');
+    exit();
+}
+
+$_SESSION['notification'] = 'Failed to write connection configuration file.';
+$_SESSION['notification_type'] = 'error';
+header('Location: ../index.php');
+exit();

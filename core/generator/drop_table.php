@@ -1,31 +1,46 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if (!isset($_SESSION['username']) || $_SESSION['level'] !== 'SuperAdmin') {
-    die("Access Denied");
+requireSuperAdmin('../../dashboard.php');
+
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    $_SESSION['notification'] = 'Invalid request method.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../generator_table.php');
+    exit();
 }
 
-if (isset($_GET['table'])) {
-    $table = preg_replace('/[^a-zA-Z0-9_]/', '', $_GET['table']);
-    
-    // Prevent dropping system tables if necessary, though SuperAdmin power implies ability.
-    // For safety, maybe prevent dropping mst_user?
-    if ($table === 'mst_user') {
-        $_SESSION['notification'] = "Cannot drop system table 'mst_user'.";
-        $_SESSION['notification_type'] = "error";
-    } else {
-        $sql = "DROP TABLE `$table`";
-        if ($conn->query($sql) === TRUE) {
-            $_SESSION['notification'] = "Table `$table` dropped successfully.";
-            $_SESSION['notification_type'] = "success";
-        } else {
-            $_SESSION['notification'] = "Error dropping table: " . $conn->error;
-            $_SESSION['notification_type'] = "error";
-        }
+verifyCsrf(false, '../../generator_table.php', $conn);
+
+$table = preg_replace('/[^a-zA-Z0-9_]/', '', (string)($_POST['table'] ?? ''));
+
+$protectedTables = [
+    'mst_user',
+    'user_role',
+    'user_menu',
+    'user_sub_menu',
+    'user_access_menu',
+    'role_permissions',
+    'tbl_aplikasi',
+    'crud_history',
+];
+
+if ($table === '') {
+    $_SESSION['notification'] = 'Invalid table name.';
+    $_SESSION['notification_type'] = 'error';
+} elseif (in_array(strtolower($table), $protectedTables, true)) {
+    $_SESSION['notification'] = "Cannot drop protected system table '{$table}'.";
+    $_SESSION['notification_type'] = 'error';
+} else {
+    try {
+        $conn->query("DROP TABLE IF EXISTS `{$table}`");
+        $_SESSION['notification'] = "Table `{$table}` dropped successfully.";
+        $_SESSION['notification_type'] = 'success';
+    } catch (Throwable $e) {
+        $_SESSION['notification'] = 'Error dropping table: ' . $e->getMessage();
+        $_SESSION['notification_type'] = 'error';
     }
 }
 
-header("Location: ../../generator_table.php");
+header('Location: ../../generator_table.php');
 exit();
-?>

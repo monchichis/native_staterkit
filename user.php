@@ -4,62 +4,19 @@
 *  version 2.9.2
 *
 -->
-<?php 
-    session_start();
-    include('connection/connection.php');
-    // Check apakah terdapat pesan notifikasi
-if (isset($_SESSION['notification'])) {
-    $notification = $_SESSION['notification'];
-    $notificationType = $_SESSION['notification_type'];
-
-    // Hapus variabel sesi setelah mengambil nilainya
-    unset($_SESSION['notification']);
-    unset($_SESSION['notification_type']);
-
-    // Tampilkan notifikasi menggunakan JavaScript (Toastr)
-    echo "<script>
-            setTimeout(function() {
-                toastr.options = {
-                    closeButton: true,
-                    progressBar: true,
-                    showMethod: 'slideDown',
-                    timeOut: 4000
-                };
-                toastr.$notificationType('$notification'); // Perbaikan disini
-            }, 1300);
-          </script>";
-}
-
-
+<?php
+    include_once('connection/connection.php');
+    requirePermission($conn, 'user', 'view', 'dashboard.php');
+    $perm = new Permission($conn, (int)($_SESSION['role_id'] ?? 0), $_SESSION['level'] ?? null);
+    $canCreate = $perm->can('user', 'create');
+    $canUpdate = $perm->can('user', 'update');
+    $canDelete = $perm->can('user', 'delete');
 ?>
-<!DOCTYPE html>
-<html>
-
-<head>
-
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-
-    <title>INSPINIA | Dashboard</title>
-
-    <link href="assets/css/bootstrap.min.css" rel="stylesheet">
-    <link href="assets/font-awesome/css/font-awesome.css" rel="stylesheet">
-
-    <!-- Toastr style -->
-    <link href="assets/css/plugins/toastr/toastr.min.css" rel="stylesheet">
-
-    <!-- Gritter -->
-    <link href="assets/js/plugins/gritter/jquery.gritter.css" rel="stylesheet">
-
-    <link href="assets/css/animate.css" rel="stylesheet">
-    <link href="assets/css/style.css" rel="stylesheet">
-    <!-- DataTables -->
-    <link href="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.css" rel="stylesheet">
-    <!-- Sweetalert -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/sweetalert2@11">
-</head>
-<?php include 'connection/connection.php';?>
+<?php
+$pageTitle = 'Data User';
+$useDataTables = true;
+include 'template/head.php';
+?>
 <body>
     <div id="wrapper">
         <!-- sidebar --> 
@@ -78,7 +35,7 @@ if (isset($_SESSION['notification'])) {
                     <h2>Data User</h2>
                     <ol class="breadcrumb">
                         <li class="breadcrumb-item">
-                            <a href="index.html">Home</a>
+                            <a href="dashboard.php">Home</a>
                         </li>
                         <li class="breadcrumb-item">
                             <a>User</a>
@@ -99,9 +56,11 @@ if (isset($_SESSION['notification'])) {
                 <div class="col-lg-12">
                 <div class="ibox ">
                     <div class="ibox-title">
+                        <?php if ($canCreate): ?>
                         <button type="button" class="btn btn-primary" data-toggle="modal" data-target="#myModal5">
 								Tambah User
 						</button>
+                        <?php endif; ?>
                         
                         <div class="ibox-tools">
                             
@@ -141,19 +100,23 @@ if (isset($_SESSION['notification'])) {
                                         foreach($list_user as $lu):?>
                                                 <tr>
                                                     <td><?= $no++?></td>
-                                                    <td><?= $lu['nama']?></td>
-                                                    <td><?= $lu['email']?></td>
-                                                    <td><?= $lu['level']?></td>
-                                                    <td><img src="core/<?= $lu['image']?>" width="80" height="80"></td>
+                                                    <td><?= e($lu['nama']) ?></td>
+                                                    <td><?= e($lu['email']) ?></td>
+                                                    <td><?= e($lu['level']) ?></td>
+                                                    <td><img src="core/<?= e($lu['image']) ?>" width="80" height="80"></td>
                                                     <td>
                                                         <?php if($lu['role_id'] == 1):?>
                                                             <div class="alert alert-danger text-center">
-                                                    Restricted. <a class="alert-link" href="#">Alert</a>.
+                                                    Restricted.
                                                 </div>
                                                             <?php else :?>
-                                                        <button class="btn btn-warning btn-sm" onclick="resetPassword(<?= $lu['id_user'] ?>)">Reset PW</button>
-                                                        <button class="btn btn-primary btn-sm" data-toggle="modal" data-target="#EditmyModal5" data-id_user="<?= $lu['id_user'] ?>" data-nama="<?= $lu['nama'] ?>" data-email="<?= $lu['email'] ?>">Edit</button>
-                                                        <button class="btn btn-danger btn-sm" onclick="confirmDelete(<?= $lu['id_user']; ?>)">Delete</button>
+                                                        <?php if ($canUpdate): ?>
+                                                        <button class="btn btn-warning btn-sm" onclick="resetPassword(<?= (int)$lu['id_user'] ?>)">Reset PW</button>
+                                                        <button class="btn btn-primary btn-sm" data-toggle="modal" data-target="#EditmyModal5" data-id_user="<?= (int)$lu['id_user'] ?>" data-nama="<?= e($lu['nama']) ?>" data-email="<?= e($lu['email']) ?>">Edit</button>
+                                                        <?php endif; ?>
+                                                        <?php if ($canDelete): ?>
+                                                        <button class="btn btn-danger btn-sm" onclick="confirmDelete(<?= (int)$lu['id_user'] ?>)">Delete</button>
+                                                        <?php endif; ?>
                                                         <?php endif;?>
                                                     </td>
                                                 </tr>
@@ -185,7 +148,8 @@ if (isset($_SESSION['notification'])) {
                     <small class="font-bold"></small>
                 </div>
                 <div class="modal-body">
-                    <form method="post" action="core/user/add_user.php" enctype="multipart/form-data">
+                    <form method="post" action="core/user/add_user.php">
+                         <?= csrfField($conn) ?>
                          
                                 <div class="form-group row"><label class="col-lg-2 col-form-label">Nama</label>
 
@@ -207,7 +171,7 @@ if (isset($_SESSION['notification'])) {
                                             <?php  $list_role = mysqli_query($conn, "SELECT * FROM user_role WHERE role != 'SuperAdmin'");
                                                    foreach($list_role as $role): 
                                             ?>
-                                            <option value="<?= $role['id']?>"><?= $role['role']?></option>
+                                            <option value="<?= (int)$role['id'] ?>"><?= e($role['role']) ?></option>
                                             <?php endforeach;?>
                                         </select>
                                     </div>
@@ -231,10 +195,10 @@ if (isset($_SESSION['notification'])) {
                     <small class="font-bold"></small>
                 </div>
                 <div class="modal-body">
-                    <form method="post" action="core/user/edit_user.php" enctype="multipart/form-data">
-                          
+                    <form method="post" action="core/user/edit_user.php">
+                          <?= csrfField($conn) ?>
                                 <div class="form-group row"><label class="col-lg-2 col-form-label">Nama</label>
-                                     <input type="text" name="id_user" value="" id="edituserid">               
+                                     <input type="hidden" name="id_user" value="" id="edituserid">               
                                     <div class="col-lg-10"><input type="text" placeholder="nama" class="form-control" name="nama" id="namaUser"> 
                                     </div>
                                 </div>
@@ -258,49 +222,7 @@ if (isset($_SESSION['notification'])) {
         
     </div>
 
-    <!-- Mainly scripts -->
-    <script src="assets/js/jquery-3.1.1.min.js"></script>
-    <script src="assets/js/popper.min.js"></script>
-    <script src="assets/js/bootstrap.js"></script>
-    <script src="assets/js/plugins/metisMenu/jquery.metisMenu.js"></script>
-    <script src="js/plugins/slimscroll/jquery.slimscroll.min.js"></script>
-
-    <!-- Flot -->
-    <script src="assets/js/plugins/flot/jquery.flot.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.tooltip.min.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.spline.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.resize.js"></script>
-    <script src="assets/js/plugins/flot/jquery.flot.pie.js"></script>
-
-    <!-- Peity -->
-    <script src="assets/js/plugins/peity/jquery.peity.min.js"></script>
-    <script src="assets/js/demo/peity-demo.js"></script>
-
-    <!-- Custom and plugin javascript -->
-    <script src="assets/js/inspinia.js"></script>
-    <script src="assets/js/plugins/pace/pace.min.js"></script>
-
-    <!-- jQuery UI -->
-    <script src="assets/js/plugins/jquery-ui/jquery-ui.min.js"></script>
-
-    <!-- GITTER -->
-    <script src="assets/js/plugins/gritter/jquery.gritter.min.js"></script>
-
-    <!-- Sparkline -->
-    <script src="assets/js/plugins/sparkline/jquery.sparkline.min.js"></script>
-
-    <!-- Sparkline demo data  -->
-    <script src="assets/js/demo/sparkline-demo.js"></script>
-
-    <!-- ChartJS-->
-    <script src="assets/js/plugins/chartJs/Chart.min.js"></script>
-
-    <!-- Toastr -->
-    <script src="assets/js/plugins/toastr/toastr.min.js"></script>
-    <!-- DataTables -->
-    <script src="https://cdn.datatables.net/v/bs4/dt-1.13.8/datatables.min.js"></script>
-    <!-- sweetalert2 -->
-    <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+    <?php include 'template/scripts.php'; ?>
     <script>
         $(document).ready(function(){
             $('#mydatatables').DataTable({

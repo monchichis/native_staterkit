@@ -1,21 +1,44 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_role = $_POST["id"]; // Mendapatkan ID dari AJAX request
+header('Content-Type: application/json');
 
-    // Query untuk delete data role berdasarkan ID
-    $query = "DELETE FROM user_role WHERE id = $id_role";
+requirePermission($conn, 'list_role', 'delete', '../../dashboard.php', true);
+verifyCsrf(true, null, $conn);
 
-    if (mysqli_query($conn, $query)) {
-        $_SESSION['notification'] = "Role deleted successfully.";
-        $_SESSION['notification_type'] = "success";
-        exit(); // Exit to avoid additional output
-    } else {
-        $_SESSION['notification'] = "Error deleting role: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        exit(); // Exit to avoid additional output
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    http_response_code(405);
+    echo json_encode(['status' => 'error', 'message' => 'Method not allowed.']);
+    exit();
 }
-?>
+
+$id_role = (int)($_POST['id'] ?? 0);
+if ($id_role <= 0) {
+    echo json_encode(['status' => 'error', 'message' => 'Invalid Role ID.']);
+    exit();
+}
+
+if ($id_role === 1) {
+    echo json_encode(['status' => 'error', 'message' => 'SuperAdmin role cannot be deleted.']);
+    exit();
+}
+
+try {
+    $userCountRow = $db->fetchRow('SELECT COUNT(*) AS total FROM mst_user WHERE role_id = ?', [$id_role]);
+    if ($userCountRow && (int)$userCountRow['total'] > 0) {
+        $_SESSION['notification'] = 'Cannot delete role: it is still assigned to existing users.';
+        $_SESSION['notification_type'] = 'error';
+        echo json_encode(['status' => 'error', 'message' => 'Role is still assigned to existing users.']);
+        exit();
+    }
+
+    $db->delete('user_role', 'id = ?', [$id_role]);
+    $_SESSION['notification'] = 'Role deleted successfully.';
+    $_SESSION['notification_type'] = 'success';
+    echo json_encode(['status' => 'success', 'message' => 'Role deleted successfully.']);
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error deleting role.';
+    $_SESSION['notification_type'] = 'error';
+    echo json_encode(['status' => 'error', 'message' => 'Error deleting role.']);
+}
+exit();

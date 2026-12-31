@@ -1,25 +1,34 @@
 <?php
-session_start();
 include('../../connection/connection.php');
 
-if ($_SERVER["REQUEST_METHOD"] == "POST") {
-    $id_menu = $_POST["id_menu"]; // Mendapatkan ID submenu dari form
-    $menu = $_POST["menu"]; // Mendapatkan ID menu dari form
-    $icon = $_POST["icon"]; // Mendapatkan judul submenu dari form
+requirePermission($conn, 'menu_submenu', 'update', '../../dashboard.php');
 
-    // Query untuk update data submenu berdasarkan ID
-    $query = "UPDATE user_menu SET menu = '$menu', icon = '$icon' WHERE id = $id_menu";
-
-    if (mysqli_query($conn, $query)) {
-        $_SESSION['notification'] = "Menu updated successfully.";
-        $_SESSION['notification_type'] = "success";
-        header("Location: ../../menu-submenu.php"); // Redirect ke halaman menu setelah update
-        exit();
-    } else {
-        $_SESSION['notification'] = "Error updating menu: " . mysqli_error($conn);
-        $_SESSION['notification_type'] = "error";
-        header("Location: ../../menu-submenu.php"); // Redirect ke halaman menu dengan pesan error
-        exit();
-    }
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header('Location: ../../menu-submenu.php');
+    exit();
 }
-?>
+
+verifyCsrf(false, '../../menu-submenu.php', $conn);
+
+$id_menu = (int)($_POST['id_menu'] ?? 0);
+$menu = trim($_POST['menu'] ?? '');
+$icon = trim($_POST['icon'] ?? '');
+
+if ($id_menu <= 0 || $menu === '' || $icon === '') {
+    $_SESSION['notification'] = 'Semua kolom harus diisi.';
+    $_SESSION['notification_type'] = 'error';
+    header('Location: ../../menu-submenu.php');
+    exit();
+}
+
+try {
+    $db->update('user_menu', ['menu' => $menu, 'icon' => $icon], 'id = ?', [$id_menu]);
+    $_SESSION['notification'] = 'Menu updated successfully.';
+    $_SESSION['notification_type'] = 'success';
+} catch (Throwable $e) {
+    $_SESSION['notification'] = 'Error updating menu.';
+    $_SESSION['notification_type'] = 'error';
+}
+
+header('Location: ../../menu-submenu.php');
+exit();
