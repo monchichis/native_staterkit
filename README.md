@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/img/readme-cover.jpg" alt="Native PHP Starter Kit Cover" width="100%">
+</p>
+
 # Native PHP Starter Kit with RBAC & CRUD Generator
 
 ![Version](https://img.shields.io/badge/version-1.0.0-blue)
